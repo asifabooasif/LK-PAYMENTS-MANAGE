@@ -1,0 +1,28 @@
+// OPTIONAL — stricter Firestore rules matching the app's allow-list + roles.
+// Your current rules already work with v18 (same paths as v17).
+// If you want these: test them in Firebase console → Firestore → Rules → Rules Playground first,
+// then publish. The admin email below must match js/config.js.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null && request.auth.token.email != null; }
+    function em() { return request.auth.token.email.lower(); }
+    function isOwner() { return signedIn() && em() == 'asifabooasif@gmail.com'; }
+    function access() { return get(/databases/$(database)/documents/lk/access).data; }
+    function allowed() { return isOwner() || (signedIn() && em() in access().allowedEmails); }
+    function role() { return isOwner() ? 'owner' : access().userPerms.get(em(), {}).get('role', 'viewer'); }
+    function canWrite() { return allowed() && role() in ['owner', 'admin', 'manager', 'editor']; }
+    function canAdmin() { return allowed() && role() in ['owner', 'admin']; }
+
+    match /lk/access { allow read: if allowed(); allow write: if canAdmin(); }
+    match /lk/settings { allow read: if allowed(); allow write: if canWrite(); }
+    match /lk_users/{uid} { allow read: if allowed(); allow write: if signedIn() && request.auth.uid == uid; }
+    match /lk_loginHistory/{id} { allow read: if canAdmin(); allow create: if allowed(); }
+    match /lk_activityLog/{id} { allow read: if allowed(); allow create: if allowed(); allow delete: if canAdmin(); }
+    match /lk_auditTrail/{id} { allow read: if allowed(); allow create: if allowed(); allow delete: if canAdmin(); }
+    match /{col}/{id} {
+      allow read: if col.matches('lk_.*') && allowed();
+      allow write: if col.matches('lk_.*') && canWrite();
+    }
+  }
+}

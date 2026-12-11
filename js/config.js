@@ -20,7 +20,7 @@ export const CONFIG = {
   usersCol:       "lk_users",
   colPrefix:      "lk_",
   appName:        "Lanka Shoe",
-  appVersion:     "19.0.0",
+  appVersion:     "20.1.0",
   /* localStorage keys — v17 keys are re-used where data must carry over */
   keys: {
     accessCache: "lankashoe_v17_access",
@@ -44,7 +44,7 @@ export const CONFIG = {
 /* Collections kept live (realtime listeners + offline cache). */
 export const LIVE_COLLECTIONS = [
   'banks', 'chequeBooks', 'payees', 'cheques', 'bankAdjustments',
-  'holidays', 'numberSequences', 'reportTemplates', 'bankImports', 'bankTransactions', 'reviews'
+  'holidays', 'numberSequences', 'reportTemplates', 'bankImports', 'bankTransactions', 'reviews', 'receivables', 'recurring'
 ];
 
 /* Heavy log collections — loaded on demand with a limit (v17 loaded
@@ -61,6 +61,7 @@ export const ROLES = {
   admin:   { level: 90,  label: 'Admin',   perms: { write: true,  approve: true,  delete: true,  users: true,  settings: true  } },
   manager: { level: 70,  label: 'Manager', perms: { write: true,  approve: true,  delete: true,  users: false, settings: false } },
   editor:  { level: 50,  label: 'Editor',  perms: { write: true,  approve: true,  delete: false, users: false, settings: false } },
+  accountant: { level: 20, label: 'Accountant', perms: { write: false, approve: false, delete: false, users: false, settings: false } },
   viewer:  { level: 10,  label: 'Viewer',  perms: { write: false, approve: false, delete: false, users: false, settings: false } }
 };
 
@@ -90,8 +91,8 @@ export const SETTLE_METHODS = {
 /* Workspaces — the app is organised around cheques WE ISSUE */
 export const WORKSPACES = [
   { id: 'home',    label: 'Home',         icon: 'dashboard', pages: ['dashboard', 'notifications'] },
-  { id: 'cheques', label: 'Cheques',      icon: 'cheque',    pages: ['cheques', 'approvals', 'hold', 'upcoming', 'calendar', 'payees', 'books'] },
-  { id: 'banks',   label: 'Banks',        icon: 'bank',      pages: ['banks', 'statement', 'reconcile', 'adjustments', 'forecast'] },
+  { id: 'cheques', label: 'Cheques',      icon: 'cheque',    pages: ['cheques', 'approvals', 'swipe', 'hold', 'upcoming', 'recurring', 'calendar', 'payees', 'payee-match', 'books'] },
+  { id: 'banks',   label: 'Banks',        icon: 'bank',      pages: ['banks', 'receivables', 'planner', 'forecast', 'statement', 'reconcile', 'adjustments'] },
   { id: 'intel',   label: 'Intelligence', icon: 'sparkles',  pages: ['review', 'guardian', 'reports', 'daily'] },
   { id: 'admin',   label: 'Admin',        icon: 'settings',  pages: ['settings', 'users', 'audit', 'trash', 'sequences', 'backup'] }
 ];

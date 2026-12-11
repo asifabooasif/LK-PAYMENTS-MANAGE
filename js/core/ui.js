@@ -15,6 +15,7 @@ const str = v => v instanceof Raw ? v.s : (v == null ? '' : String(v));
    <button data-act="cheque-open" data-id="x"> → ACTIONS['cheque-open'](id, el, ev) */
 const ACTIONS = {};
 export function actions(map) { Object.assign(ACTIONS, map); }
+ACTIONS['close-modal'] = () => topModal()?.close();
 export function runAction(name, id, el, ev) {
   const fn = ACTIONS[name];
   if (!fn) { console.warn('No action', name); return; }
@@ -31,6 +32,7 @@ document.addEventListener('click', ev => {
   runAction(el.dataset.act, el.dataset.id, el, ev);
 });
 document.addEventListener('change', ev => {
+  const sp = ev.target.closest('.sig-pick label'); if (sp) sp.classList.toggle('on', ev.target.checked);
   const el = ev.target.closest('[data-change]');
   if (el) runAction(el.dataset.change, el.value, el, ev);
 });
@@ -52,7 +54,7 @@ export function toast(msg, type = 'info', ms = 3400) {
   const dismiss = () => { t.classList.add('out'); setTimeout(() => t.remove(), 300); };
   setTimeout(dismiss, ms);
 }
-on('toast', p => toast(p.msg, p.type));
+on('toast', p => toast(p.msg, p.type, p.ms));
 
 /* ════════════ MODALS (stackable) ════════════ */
 const stack = [];

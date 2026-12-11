@@ -12,7 +12,7 @@ export function buildDemoData() {
   const iso = n => { const d = new Date(t0); d.setDate(d.getDate() + n); return d.toISOString(); };
   const who = CONFIG.adminEmail;
   const env = n => ({ createdAt: iso(n), createdBy: who, updatedAt: iso(n), updatedBy: who });
-  const cols = { banks: {}, chequeBooks: {}, payees: {}, cheques: {}, bankAdjustments: {}, holidays: {}, numberSequences: {}, reportTemplates: {}, bankImports: {}, bankTransactions: {}, activityLog: {}, auditTrail: {}, loginHistory: {}, trash: {} };
+  const cols = { banks: {}, chequeBooks: {}, payees: {}, cheques: {}, bankAdjustments: {}, holidays: {}, numberSequences: {}, reportTemplates: {}, bankImports: {}, bankTransactions: {}, activityLog: {}, auditTrail: {}, loginHistory: {}, trash: {}, receivables: {}, recurring: {} };
 
   const banks = [
     { name: 'NDB Current', bankName: 'NDB', branch: 'Kandy', accountNo: '106000231457', color: '#7c5cff', openingBalance: 4850000, minBalance: 250000 },
@@ -111,5 +111,17 @@ export function buildDemoData() {
   const t3 = Object.assign({ id: id('t'), importId: imp.id, bankId: banks[0].id, date: day(-3), description: 'INWARD CLG CHQ 100777', reference: '100777', amount: 48500, direction: 'debit', signedAmount: -48500, balanceAfter: null, matchState: 'unmatched', fingerprint: 'x-unknown' }, env(-1));
   cols.bankTransactions[t3.id] = t3;
 
-  return { cols, paths: { [CONFIG.settingsPath]: null, [CONFIG.accessPath]: { allowedEmails: [CONFIG.adminEmail], userPerms: {} } }, signedOut: false };
+  /* v20 scenarios: money coming in (with learned delays), recurring cheques, payee limit, controls */
+  const rc = (customer, amount, exp, bank, status, got, method = 'cheque') => { const r = Object.assign({ id: id('r'), customer, amount, expectedDate: day(exp), bankId: bank.id, method, reference: '', status, receivedDate: got === null ? null : day(got), receivedAmount: got === null ? null : amount, adjId: null, notes: '' }, env(Math.min(exp, -1) - 5)); cols.receivables[r.id] = r; };
+  rc('Pettah Shoe Mart', 320000, -40, banks[0], 'received', -36); rc('Pettah Shoe Mart', 280000, -20, banks[0], 'received', -16);
+  rc('Pettah Shoe Mart', 450000, 4, banks[0], 'expected', null);
+  rc('Galle Footwear', 185000, -6, banks[1], 'expected', null, 'transfer');
+  rc('Kurunegala Traders', 260000, 2, banks[1], 'expected', null);
+  rc('City Shoe Palace', 140000, 9, banks[2], 'expected', null, 'transfer');
+  const ym = n => { const d = new Date(t0); d.setDate(1); d.setMonth(d.getMonth() + n); return ymd(d).slice(0, 7); };
+  const rr = (p, bank, amount, dom, every, memo) => { const r = Object.assign({ id: id('q'), payeeId: p.id, payeeName: p.name, bankId: bank.id, amount, dayOfMonth: dom, every, startMonth: ym(-4), endMonth: '', memo, active: true, lastCreatedMonth: ym(0) }, env(-120)); cols.recurring[r.id] = r; };
+  rr(payees[4], banks[0], 85000, 5, 1, 'Factory rent'); rr(payees[9], banks[1], 150000, 20, 3, 'Machine lease (quarterly)');
+  payees[0].monthlyLimit = 600000;
+
+  return { cols, paths: { [CONFIG.settingsPath]: { controls: { approvalLimit: 750000, secondApproverRoles: ['owner', 'admin'], blockSelfApproval: false, signatories: ['Asif', 'Rizwan'], requireSignatory: false, since: day(-30) } }, [CONFIG.accessPath]: { allowedEmails: [CONFIG.adminEmail], userPerms: {} } }, signedOut: false };
 }

@@ -4,7 +4,7 @@
    ════════════════════════════════════════════════════════════════════ */
 import { page, setParams, go } from '../core/router.js';
 import { state, byId, filters, emit, can, on } from '../core/store.js';
-import { html, raw, esc, money, num, arr, sum, today, shiftDate, dateFmt, dateTimeFmt, numberToWords, relDays, fuzzy, toCSV, download, monthEnd, diffDays, compact, timeAgo } from '../core/utils.js';
+import { html, raw, esc, money, num, arr, sum, addM, today, shiftDate, dateFmt, dateTimeFmt, numberToWords, relDays, fuzzy, toCSV, download, monthEnd, diffDays, compact, timeAgo } from '../core/utils.js';
 import { icon } from '../core/icons.js';
 import { CHEQUE_STATUS, PAYEE_TYPES, SETTLE_METHODS } from '../config.js';
 import {
@@ -42,7 +42,7 @@ function chequeColumns() {
     { key: 'chequeNo', label: 'Cheque', render: c => html`<div class="cell-main"><b class="mono">#${c.chequeNo || '—'}</b><small>${E.bankName(c.bankId)}</small></div>` },
     { key: 'chequeDate', label: 'Date', render: c => html`<div class="cell-main"><span>${dateFmt(c.chequeDate)}</span><small class="${c.chequeDate < today() && E.OPEN.includes(c.status) ? 'txt-red' : ''}">${E.OPEN.includes(c.status) ? relDays(c.chequeDate) : ''}</small></div>` },
     { key: 'payeeName', label: 'Payee', render: c => html`<div class="cell-main"><b>${c.payeeName || '—'}</b>${c.memo ? html`<small>${c.memo}</small>` : ''}</div>` },
-    { key: 'status', label: 'Status', render: c => html`${statusBadge(c.status)}${E.isHeld(c) ? badge(E.holdUntil(c) === '9999-12-31' ? 'on hold' : 'hold → ' + dateFmt(E.holdUntil(c), 'short'), 'amber', 'pause') : ''}${c.handedOverAt && E.OPEN.includes(c.status) ? badge('handed over', 'teal', 'user') : ''}${c.bankPendingRecredit && !c.bankRecredited ? badge('re-credit due', 'amber') : ''}` },
+    { key: 'status', label: 'Status', render: c => html`${statusBadge(c.status)}${E.isHeld(c) ? badge(E.holdUntil(c) === '9999-12-31' ? 'on hold' : 'hold → ' + dateFmt(E.holdUntil(c), 'short'), 'amber', 'pause') : ''}${c.handedOverAt && E.OPEN.includes(c.status) ? badge('handed over', 'teal', 'user') : ''}${c.bankPendingRecredit && !c.bankRecredited ? badge('re-credit due', 'amber') : ''}${c.approvalStage === 'awaiting_second' ? badge('2nd approval', 'violet', 'users') : ''}${c.recurringId && !c.chequeNo ? badge('recurring', 'blue', 'rotate') : ''}` },
     { key: 'amount', label: 'Amount', align: 'right', sort: c => num(c.amount), render: c => html`<b class="amt">${money(c.amount)}</b>` },
     { key: '_a', label: '', sort: false, cls: 'actions', render: c => html`<div class="row-acts" data-stop>${quickAction(c)}<button class="icon-btn sm" data-act="cheque-menu" data-id="${c.id}" data-stop title="More">${icon('more', 16)}</button></div>` }
   ];
@@ -89,6 +89,7 @@ function renderList(params) {
         <span class="grow"></span>
         ${can('approve') ? btn('Approve', { act: 'bulk-approve', ic: 'check', size: 'sm', tone: 'primary' }) : ''}
         ${can('approve') ? btn('Mark cleared', { act: 'bulk-clear', ic: 'checkCircle', size: 'sm', tone: 'green' }) : ''}
+        ${can('write') ? btn('Hold', { act: 'bulk-hold', ic: 'pause', size: 'sm' }) : ''}
         ${btn('Print', { act: 'bulk-print', ic: 'printer', size: 'sm' })}
         ${btn('Export', { act: 'bulk-export', ic: 'download', size: 'sm' })}
         ${can('delete') ? btn('', { act: 'bulk-delete', ic: 'trash', size: 'sm', tone: 'danger', title: 'Delete' }) : ''}
@@ -157,6 +158,7 @@ export function openChequeForm(id, preset = {}) {
     sub: isEdit ? html`${statusBadge(c.status)} created ${timeAgo(c.createdAt)} by ${c.createdBy}` : 'Pick a leaf, payee and amount — balances update live',
     body: html`
     <form class="chq-form" id="chqForm" autocomplete="off">
+      ${locked ? '' : html`<div class="quick-fill"><button type="button" class="btn sm ghost" id="qfVoice">${icon('activity', 15)}<span>Say it</span></button><label class="btn sm ghost">${icon('upload', 15)}<span>Read from photo</span><input type="file" accept="image/*" capture="environment" id="qfPhoto" hidden></label><small class="muted" id="qfMsg">e.g. “Pay Nimal Traders one lakh twenty five thousand on the 15th”</small></div>`}
       <div class="chq-cols">
         <div class="chq-main">
           <div class="grid-3">
@@ -187,6 +189,7 @@ export function openChequeForm(id, preset = {}) {
             <div>
               ${field({ label: 'Written on', name: 'writtenDate', type: 'date', value: c.writtenDate })}
               ${selectField({ label: 'Crossing (for printing)', name: 'crossing', value: c.crossing || 'ac_payee', options: [{ value: 'ac_payee', label: 'A/C Payee only' }, { value: 'crossed', label: 'Crossed (& Co.)' }, { value: 'open', label: 'Open / bearer' }] })}
+              ${E.controls().signatories.length ? html`<div class="field"><span>Signed by${E.controls().requireSignatory ? html`<i class="req">*</i>` : ''}</span><div class="sig-pick">${E.controls().signatories.map((n, i) => html`<label class="chip ${arr(c.signedBy).includes(n) ? 'on' : ''}"><input type="checkbox" name="sig_${i}" ${raw(arr(c.signedBy).includes(n) ? 'checked' : '')} hidden>${n}</label>`)}</div></div>` : ''}
             </div>
           </div>
           <div class="grid-2">
@@ -264,23 +267,34 @@ export function openChequeForm(id, preset = {}) {
     m.$('#dateNote').innerHTML = String(html`${hol.length ? html`<div class="note amber">${icon('calendar', 14)} ${hol.map(h => h.name).join(', ')}</div>` : ''}${eff !== date ? html`<div class="note blue">${icon('info', 14)} Bank closed — clears on <b>${dateFmt(eff, 'dow')}</b></div>` : ''}<div class="note muted">${relDays(date)}</div>`);
     // impact
     const bal = E.balances(bankId);
-    const already = isEdit && ex.bankId === bankId && E.OPEN.includes(ex.status) ? num(ex.amount) : 0;
     const status = F.querySelector('[name=status]:checked')?.value || get('status')?.value;
-    const afterBook = bal.book + (ex?.status === 'approved' && ex.bankId === bankId ? num(ex.amount) : 0) - (status === 'approved' ? amt : 0);
-    const fc = E.forecast(bankId, Math.max(0, Math.min(120, diffDays(today(), date))) + 1);
-    const onDate = (fc.series.find(s => s.date === E.nextBusinessDay(date < today() ? today() : date)) || fc.series[fc.series.length - 1]).balance + already - amt;
+    const afterBook = addM(bal.book, ex?.status === 'approved' && ex.bankId === bankId ? num(ex.amount) : 0, status === 'approved' ? -amt : 0);
+    const aff = amt > 0 ? E.affordability(bankId, amt, date, { excludeId: isEdit ? c.id : null }) : null;
+    const best = aff && !aff.ok ? E.bestDate(bankId, amt, date, { excludeId: isEdit ? c.id : null }) : null;
+    const two = E.needsTwo({ amount: amt });
     m.$('#impact').innerHTML = String(html`
-      <div class="imp-h">${icon('activity', 15)} Balance impact · ${E.bankName(bankId)}</div>
-      <div class="imp-row"><span>Bank balance</span><b>${money(bal.bank)}</b></div>
-      <div class="imp-row"><span>Book balance</span><b>${money(bal.book)}</b></div>
+      <div class="imp-h">${icon('activity', 15)} Can ${E.bankName(bankId)} afford it?</div>
+      <div class="imp-row"><span>Bank balance now</span><b>${money(bal.bank)}</b></div>
+      <div class="imp-row"><span>Book balance now</span><b>${money(bal.book)}</b></div>
       ${status === 'approved' ? html`<div class="imp-row"><span>Book after issuing</span><b class="${afterBook < 0 ? 'txt-red' : 'txt-green'}">${money(afterBook)}</b></div>` : ''}
-      <div class="imp-row hl"><span>Projected on clearing day (${dateFmt(eff < today() ? today() : eff, 'short')})</span><b class="${onDate < 0 ? 'txt-red' : 'txt-green'}">${money(onDate)}</b></div>
-      ${onDate < 0 ? html`<div class="note red">${icon('alert', 14)} Short by ${money(-onDate)} on clearing day</div>` : html`<div class="note green">${icon('shieldCheck', 14)} Covered on clearing day</div>`}`);
+      ${aff ? html`<div class="imp-row"><span>Clears on</span><b>${dateFmt(aff.clearsOn, 'dow')}</b></div>
+      <div class="imp-row hl"><span>Lowest balance afterwards</span><b class="${aff.ok ? 'txt-green' : 'txt-red'}">${money(aff.lowest.balance)}</b></div>
+      <div class="note muted">on ${dateFmt(aff.lowest.date, 'dow')} — counts every cheque, hold, party cheque and expected receipt${aff.floor ? ` · minimum ${money(aff.floor)}` : ''}</div>
+      ${aff.ok ? html`<div class="note green">${icon('shieldCheck', 14)} Affordable — stays above ${aff.floor ? 'the minimum' : 'zero'}</div>`
+        : html`<div class="note red">${icon('alert', 14)} ${aff.belowZero ? 'Bank goes negative' : 'Drops below the minimum'} by ${money(aff.floor - aff.lowest.balance)}</div>
+          ${best?.date ? html`<button type="button" class="btn sm primary" id="useBest" data-d="${best.date}">${icon('calendar', 14)} Use safe date ${dateFmt(best.date, 'dow')}</button>` : html`<div class="note amber">${icon('info', 14)} No safe date in the next 90 days on this bank — try another bank or plan a deposit</div>`}`}` : ''}
+      ${two ? html`<div class="note blue">${icon('users', 14)} Above ${money(E.controls().approvalLimit)} — needs two approvers</div>` : ''}`);
+    m.$('#useBest')?.addEventListener('click', e => { get('chequeDate').value = e.currentTarget.dataset.d; update(); });
+    // payee monthly limit
+    const lim = num(p?.monthlyLimit);
+    const ym = date.slice(0, 7);
+    const monthTot = p ? sum(arr(state.data.cheques).filter(x => x.payeeId === p.id && x.id !== c.id && String(x.chequeDate).startsWith(ym) && !['cancelled', 'void', 'draft'].includes(x.status)), 'amount') : 0;
+    const limWarn = lim && addM(monthTot, amt) > lim ? html`<div class="note red">${icon('alert', 14)} Over ${p.name}'s monthly limit: ${money(addM(monthTot, amt))} of ${money(lim)}</div>` : '';
     // duplicates
     const dupes = amt && name ? E.possibleDuplicates({ id: c.id, amount: amt, payeeId: p?.id, payeeName: name, chequeDate: date }) : [];
     const no = currentNo();
     const taken = E.chequeNoTaken(bankId, no, c.id);
-    m.$('#dupWarn').innerHTML = String(html`${dupes.length ? html`<div class="note amber">${icon('copy', 14)} Possible duplicate: ${dupes.slice(0, 2).map(d => html`#${d.chequeNo} on ${dateFmt(d.chequeDate)} `)}</div>` : ''}${taken ? html`<div class="note red">${icon('alert', 14)} Cheque #${no} already used (${taken.payeeName})</div>` : ''}`);
+    m.$('#dupWarn').innerHTML = String(html`${limWarn}${dupes.length ? html`<div class="note amber">${icon('copy', 14)} Possible duplicate: ${dupes.slice(0, 2).map(d => html`#${d.chequeNo} on ${dateFmt(d.chequeDate)} `)}</div>` : ''}${taken ? html`<div class="note red">${icon('alert', 14)} Cheque #${no} already used (${taken.payeeName})</div>` : ''}`);
     // mini cheque
     const bank = byId('banks', bankId);
     m.$('#miniCheque').innerHTML = String(miniCheque({ bank, no, date, payee: name, amount: amt, crossing: get('crossing').value }));
@@ -296,6 +310,30 @@ export function openChequeForm(id, preset = {}) {
       if (p) { get('payeeType').value = p.type; if (!isEdit && p.defaultBankId && byId('banks', p.defaultBankId) && get('bankId').value !== p.defaultBankId) { get('bankId').value = p.defaultBankId; curBookId = ''; drawBook(); } }
     }
     update();
+  });
+  // ── quick fill: voice + photo ──
+  const fill = o => {
+    if (o.payee) { const want = norm(o.payee); const p = arr(state.data.payees).filter(x => !x.deleted).map(x => ({ x, d: norm(x.name) === want ? 0 : norm(x.name).includes(want) || want.includes(norm(x.name)) ? 1 : 9 })).sort((a, b) => a.d - b.d)[0];
+      get('payeeName').value = p && p.d < 9 ? p.x.name : o.payee; get('payeeName').dispatchEvent(new Event('change', { bubbles: true })); }
+    if (o.amount) get('amount').value = o.amount;
+    if (o.date) get('chequeDate').value = o.date;
+    update();
+  };
+  const norm = v => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  m.$('#qfVoice')?.addEventListener('click', async e => {
+    const b = e.currentTarget, msg = m.$('#qfMsg'); b.classList.add('rec'); msg.textContent = 'Listening… speak now';
+    try { const V = await import('../core/voice.js'); const said = await V.listen({ onInterim: t => msg.textContent = '“' + t + '”' });
+      if (!said) { msg.textContent = 'Didn’t catch that — try again'; return; }
+      const o = V.parseSpoken(said); fill(o);
+      msg.innerHTML = `Heard “${esc(said)}” → <b>${esc(o.payee || '?')}</b> · <b>${o.amount ? money(o.amount) : '?'}</b>${o.date ? ' · ' + dateFmt(o.date, 'short') : ''} — please check`;
+    } catch (err) { msg.textContent = err.message; } finally { b.classList.remove('rec'); }
+  });
+  m.$('#qfPhoto')?.addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return; const msg = m.$('#qfMsg'); msg.textContent = 'Reading the cheque…';
+    try { const V = await import('../core/voice.js'); const o = await V.scanCheque(f); fill(o);
+      if (o.chequeNo && !locked) { msg.innerHTML = `Read: <b>${esc(o.payee)}</b> · <b>${o.amount ? money(o.amount) : '?'}</b> · no. ${esc(o.chequeNo)}${o.conflict ? ' — <b class="txt-red">figures and words disagree, check!</b>' : ''} — please check every field`; }
+      else msg.innerHTML = `Read: <b>${esc(o.payee)}</b> · <b>${o.amount ? money(o.amount) : '?'}</b>${o.conflict ? ' — <b class="txt-red">figures and words disagree!</b>' : ''} — please check`;
+    } catch (err) { msg.textContent = err.message; }
   });
   m.$('#dateChips').addEventListener('click', e => {
     const b = e.target.closest('[data-d]'); if (!b) return;
@@ -339,7 +377,13 @@ export function openChequeForm(id, preset = {}) {
       [['amount', num(ex.amount), doc.amount], ['chequeDate', ex.chequeDate, doc.chequeDate], ['payeeName', ex.payeeName, doc.payeeName], ['chequeNo', ex.chequeNo, doc.chequeNo], ['bankId', ex.bankId, doc.bankId]]
         .forEach(([f, a, b]) => E.amend(doc, f, a, b));
     }
-    if (status === 'approved' && (!ex || ex.status !== 'approved')) { doc.approvedAt = new Date().toISOString(); doc.approvedBy = state.user.email; }
+    const sigs = E.controls().signatories;
+    if (sigs.length) { doc.signedBy = sigs.filter((n, i) => d['sig_' + i]); Object.keys(doc).filter(k => /^sig_\d+$/.test(k)).forEach(k => delete doc[k]); if (E.controls().requireSignatory && !doc.signedBy.length && ['approved'].includes(status)) return toast('Pick who signed the cheque', 'error'); }
+    if (status === 'approved' && (!ex || ex.status !== 'approved')) {
+      const chk = E.approvalCheck(doc);
+      if (!chk.ok) { doc.status = 'pending_approval'; toast(chk.reason + ' Saved as pending.', 'warn', 6000); }
+      else { (doc.approvals ||= []).push({ by: state.user.email, at: new Date().toISOString(), role: state.role }); if (chk.final) { doc.approvedAt = new Date().toISOString(); doc.approvedBy = state.user.email; doc.approvalStage = null; } else { doc.status = 'pending_approval'; doc.approvalStage = 'awaiting_second'; toast('First approval recorded — a second person must approve', 'info', 5000); } }
+    }
     // payee memory
     p = JSON.parse(JSON.stringify(p)); const isNewP = p.__new; delete p.__new;
     p.lastChequeAmount = doc.amount; p.lastChequeDate = doc.chequeDate;
@@ -460,15 +504,23 @@ async function approveDialog(id) {
   const c = byId('cheques', id); if (!c) return;
   if (!can('approve')) return toast('No approval permission', 'error');
   const bal = E.balances(c.bankId), after = bal.book - num(c.amount);
+  const chk = E.approvalCheck(c), two = E.needsTwo(c);
+  const canOverride = ['owner', 'admin'].includes(state.role);
+  const prev = arr(c.approvals);
+  const opts = [];
+  if (chk.ok) opts.push({ value: 'ok', label: two && !chk.final ? 'Give first approval' : 'Approve & deduct book', desc: two && !chk.final ? `Above the ${money(E.controls().approvalLimit)} limit — a second person must also approve.` : `Book ${money(bal.book)} → ${money(after)}. Bank stays ${money(bal.bank)} until cleared.`, icon: 'check', tone: after < 0 ? 'danger' : 'primary' });
+  if ((!chk.ok || (two && !chk.final)) && canOverride) opts.push({ value: 'override', label: 'Approve alone (override)', desc: 'Recorded and shown in the Review inbox.', icon: 'shield', tone: 'danger' });
+  if (!opts.length) return toast(chk.reason, 'warn', 6000);
   const r = await choiceDialog({
-    title: `Approve #${c.chequeNo} · ${money(c.amount)}`, size: 'md',
-    message: '',
-    options: [{ value: 'ok', label: 'Approve & deduct book', desc: `Book ${money(bal.book)} → ${money(after)}. Bank stays ${money(bal.bank)} until cleared.`, icon: 'check', tone: after < 0 ? 'danger' : 'primary' }],
-    extra: html`<div class="impact-inline">${after < 0 ? html`<div class="note red">${icon('alert', 14)} Book balance goes negative by ${money(-after)}</div>` : html`<div class="note green">${icon('shieldCheck', 14)} Sufficient book balance</div>`}<div class="note muted">To ${c.payeeName} · ${E.bankName(c.bankId)} · ${dateFmt(c.chequeDate)}</div></div>`
+    title: `Approve #${c.chequeNo} · ${money(c.amount)}`, size: 'md', message: chk.ok ? '' : chk.reason,
+    options: opts,
+    extra: html`<div class="impact-inline">${two ? html`<div class="note blue">${icon('users', 14)} Two-person approval (limit ${money(E.controls().approvalLimit)})${prev.length ? html` · first approval by <b>${prev[0].by}</b> ${dateFmt(prev[0].at)}` : ''}</div>` : ''}${after < 0 ? html`<div class="note red">${icon('alert', 14)} Book balance goes negative by ${money(-after)}</div>` : html`<div class="note green">${icon('shieldCheck', 14)} Sufficient book balance</div>`}<div class="note muted">To ${c.payeeName} · ${E.bankName(c.bankId)} · ${dateFmt(c.chequeDate)}</div>
+      ${opts.some(o => o.value === 'override') ? html`<label class="field" style="margin-top:8px"><span>Override reason</span><input data-extra="reason" placeholder="Why approve alone?"></label>` : ''}</div>`
   });
-  if (r?.value !== 'ok') return;
-  await E.approve(c); closeDrawer();
-  toast(`Approved — ${money(c.amount)} deducted from book`, 'success');
+  if (!r) return;
+  await E.approve(c, r.value === 'override' ? (r.extra.reason || 'Override') : false); closeDrawer();
+  const now = byId('cheques', c.id);
+  toast(now?.status === 'approved' ? `Approved — ${money(c.amount)} deducted from book` : 'First approval recorded — waiting for a second approver', 'success');
 }
 async function rejectDialog(id) {
   const c = byId('cheques', id); if (!c) return;
@@ -642,14 +694,18 @@ export function openBatchWriter() {
     const bankId = bankSel.value, status0 = m.$('#bwStatus').value;
     const plan = leafPlan();
     const book = bookId ? JSON.parse(JSON.stringify(byId('chequeBooks', bookId))) : null;
-    const items = [], payeeDocs = {};
+    const items = [], payeeDocs = {}; let waiting = 0;
     valid.forEach(({ r, i }) => {
       let p = payeeDocs[r.payee.toLowerCase()] || E.ensurePayee(r.payee, 'supplier', bankId);
       p = payeeDocs[r.payee.toLowerCase()] = Object.assign(JSON.parse(JSON.stringify(p)), { __new: p.__new });
       const lp = plan[i];
       let status = status0; if (status === 'scheduled' && r.date <= today()) status = 'pending_approval';
       const c = makeCheque({ bankId, bookId: lp ? bookId : '', leafId: lp ? lp.index : null, chequeNo: lp ? lp.leaf.serial : '', payeeId: p.id, payeeName: p.name, payeeType: p.type, amount: num(r.amount), chequeDate: r.date || today(), memo: r.memo, status });
-      if (status === 'approved') { c.approvedAt = new Date().toISOString(); c.approvedBy = state.user.email; }
+      if (status === 'approved') {
+        const chk = E.approvalCheck(c);
+        if (!chk.ok) { c.status = 'pending_approval'; waiting++; }
+        else { c.approvals = [{ by: state.user.email, at: new Date().toISOString(), role: state.role }]; if (chk.final) { c.approvedAt = new Date().toISOString(); c.approvedBy = state.user.email; } else { c.status = 'pending_approval'; c.approvalStage = 'awaiting_second'; waiting++; } }
+      }
       if (lp && book) E.reserveLeaf(book, lp.index, c.id);
       p.lastChequeAmount = c.amount; p.lastChequeDate = c.chequeDate; p.totalPaid = num(p.totalPaid) + c.amount; p.chequeCount = num(p.chequeCount) + 1;
       items.push({ col: 'cheques', doc: c, summary: `Batch: cheque #${c.chequeNo} · ${c.payeeName} · ${money(c.amount)}` });
@@ -658,7 +714,7 @@ export function openBatchWriter() {
     if (book) items.push({ col: 'chequeBooks', doc: book, silent: true });
     m.close();
     await saveMany(items);
-    toast(`${valid.length} cheques saved · ${money(sum(valid, x => num(x.r.amount)))}`, 'success');
+    toast(`${valid.length} cheques saved · ${money(sum(valid, x => num(x.r.amount)))}${waiting ? ` · ${waiting} need a second approver` : ''}`, 'success', waiting ? 6000 : 3500);
   };
 }
 
@@ -770,6 +826,23 @@ actions({
   'cheques-reset': () => { Object.assign(filters('cheques'), { q: '', from: '', to: '', bank: 'all', payee: '' }); setParams({ payee: '' }); },
   'cheques-clear-payee': () => { filters('cheques').payee = ''; setParams({ payee: '' }); },
   'cheques-export': () => { const f = filters('cheques'); exportCheques(filteredCheques(f).filter(c => statusMatch(c, f.status))); },
+  'bulk-hold': async () => {
+    const list = sel().filter(c => E.OPEN.includes(c.status));
+    if (!list.length) return toast('Only scheduled, pending or issued cheques can be held', 'warn');
+    const m = modal({ title: `Hold ${list.length} cheque${list.length > 1 ? 's' : ''}`, sub: money(sum(list, 'amount')), icon: 'pause', body: html`<form id="bhF">
+      ${field({ label: 'Don’t bank until (blank = until further notice)', name: 'until', type: 'date', value: shiftDate(today(), 14) })}
+      ${field({ label: 'Reason', name: 'reason', placeholder: 'e.g. Low funds this week' })}
+      <p class="muted small">Forecasts move these to the day after the hold. Tell the payees yourself — the system does not message them.</p></form>`,
+      footer: html`<button class="btn ghost" data-close-modal>Cancel</button>${btn('Hold all', { act: 'bulk-hold-do', tone: 'primary', ic: 'pause' })}` });
+    actions({ 'bulk-hold-do': async () => {
+      const d = readForm(m.$('#bhF'));
+      if (d.until && d.until < today()) return toast('The date is in the past', 'error');
+      const at = new Date().toISOString();
+      const items = list.map(c0 => { const c = JSON.parse(JSON.stringify(c0)); const prev = c.hold?.active; c.hold = { active: true, until: d.until || '', reason: d.reason || '', at, by: state.user.email }; (c.holdHistory ||= []).push({ at, by: state.user.email, action: prev ? 'extend' : 'hold', until: d.until || '', reason: d.reason || '' });
+        return { col: 'cheques', doc: c, action: 'hold', summary: `Hold on #${c.chequeNo || '—'} until ${d.until || 'further notice'}` }; });
+      await saveMany(items); m.close(); selection('cheques').clear(); toast(`${items.length} cheques on hold`, 'success');
+    } });
+  },
   'bulk-none': () => { selection('cheques').clear(); emit('rerender'); },
   'bulk-export': () => exportCheques(sel(), 'cheques-selected'),
   'bulk-print': () => import('./print.js').then(m => m.openPrintDesigner(sel().map(c => c.id))),
@@ -777,7 +850,7 @@ actions({
     const list = sel().filter(c => c.status === 'pending_approval' || c.status === 'scheduled');
     if (!list.length) return toast('No selected cheques are awaiting approval', 'warn');
     if (!await confirmDialog({ title: `Approve ${list.length} cheques?`, message: `Total ${money(sum(list, 'amount'))} will be deducted from book balances.`, ok: 'Approve all', icon: 'check' })) return;
-    await E.approveMany(list); selection('cheques').clear(); toast(`${list.length} cheques approved`, 'success');
+    const r = await E.approveMany(list); selection('cheques').clear(); toast(`${r.done - r.waiting} approved${r.waiting ? ` · ${r.waiting} need a second approver` : ''}${r.skipped.length ? ` · ${r.skipped.length} skipped (need another person)` : ''}`, 'success', 5000);
   },
   'bulk-clear': async () => {
     const list = sel().filter(c => c.status === 'approved');

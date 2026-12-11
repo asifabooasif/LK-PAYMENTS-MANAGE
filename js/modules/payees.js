@@ -4,7 +4,7 @@
    ════════════════════════════════════════════════════════════════════ */
 import { page, setParams, go } from '../core/router.js';
 import { state, byId, can, filters, emit } from '../core/store.js';
-import { html, raw, money, num, arr, sum, today, shiftMonth, dateFmt, fuzzy, monthLabel, toCSV, download, hashColor } from '../core/utils.js';
+import { html, raw, money, num, arr, sum, today, shiftMonth, dateFmt, fuzzy, monthLabel, toCSV, download, hashColor, addM } from '../core/utils.js';
 import { icon } from '../core/icons.js';
 import { PAYEE_TYPES } from '../config.js';
 import { toast, actions, modal, drawer, closeDrawer, confirmDialog, field, selectField, textareaField, toggleField, readForm, invalid, empty, pageHead, card, btn, kpi, table, statusBadge, avatar, segmented } from '../core/ui.js';
@@ -19,7 +19,7 @@ function render(params) {
   const f = filters('payees', { q: '', type: 'all', showInactive: false });
   const stats = E.recomputePayeeStats();
   const upcomingBy = {};
-  arr(state.data.cheques).forEach(c => { if (E.OPEN.includes(c.status) && c.payeeId) upcomingBy[c.payeeId] = (upcomingBy[c.payeeId] || 0) + num(c.amount); });
+  arr(state.data.cheques).forEach(c => { if (E.OPEN.includes(c.status) && c.payeeId) upcomingBy[c.payeeId] = addM(upcomingBy[c.payeeId] || 0, num(c.amount)); });
   const list = arr(state.data.payees).filter(p => (f.showInactive || p.active !== false) && (f.type === 'all' || p.type === f.type) && fuzzy(`${p.name} ${p.phone} ${p.email} ${p.accountNo}`, f.q))
     .map(p => Object.assign({}, p, { _s: stats.get(p.id) || { total: 0, count: 0, lastDate: null, lastAmount: 0 }, _up: upcomingBy[p.id] || 0 }));
   const top = list.slice().sort((a, b) => b._s.total - a._s.total).slice(0, 8);
@@ -86,6 +86,7 @@ export function openPayeeForm(id) {
     body: html`<form id="pyF">
       <div class="grid-2">${field({ label: 'Name', name: 'name', value: p.name, required: true })}${selectField({ label: 'Type', name: 'type', value: p.type, options: Object.entries(PAYEE_TYPES).map(([k, v]) => ({ value: k, label: v.label })) })}</div>
       <div class="grid-2">${field({ label: 'Phone', name: 'phone', value: p.phone, type: 'tel' })}${field({ label: 'Email', name: 'email', value: p.email, type: 'email' })}</div>
+      ${field({ label: 'Monthly payment limit (warn above)', name: 'monthlyLimit', type: 'number', value: p.monthlyLimit || '', prefix: 'Rs.', hint: 'Blank = no limit. Intelligence flags months that go over.' })}
       <div class="grid-2">${field({ label: 'Their account no.', name: 'accountNo', value: p.accountNo })}${selectField({ label: 'Usual bank to pay from', name: 'defaultBankId', value: p.defaultBankId || '', options: E.banks().map(b => ({ value: b.id, label: b.name })), placeholder: '— none —' })}</div>
       ${textareaField({ label: 'Address', name: 'address', value: p.address, rows: 2 })}
       ${textareaField({ label: 'Notes', name: 'notes', value: p.notes, rows: 2 })}
@@ -99,7 +100,7 @@ export function openPayeeForm(id) {
     if (!d.name) return invalid(F, 'name', 'Name is required');
     const clash = arr(state.data.payees).find(x => x.id !== p.id && x.name.trim().toLowerCase() === d.name.toLowerCase());
     if (clash && !await confirmDialog({ title: 'Payee exists', message: `“${clash.name}” already exists. Save a second payee with the same name?`, ok: 'Save anyway' })) return;
-    const doc = makePayee(Object.assign({}, p, d, { defaultBankId: d.defaultBankId || null }));
+    const doc = makePayee(Object.assign({}, p, d, { defaultBankId: d.defaultBankId || null, monthlyLimit: num(d.monthlyLimit) }));
     const items = [{ col: 'payees', doc }];
     if (ex && ex.name !== doc.name) arr(state.data.cheques).filter(c => c.payeeId === p.id && E.OPEN.concat('draft').includes(c.status)).forEach(c => items.push({ col: 'cheques', doc: Object.assign(JSON.parse(JSON.stringify(c)), { payeeName: doc.name }), silent: true }));
     m.close(); await saveMany(items); closeDrawer();

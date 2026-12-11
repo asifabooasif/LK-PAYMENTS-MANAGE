@@ -5,7 +5,7 @@
    ════════════════════════════════════════════════════════════════════ */
 import { page, setParams } from '../core/router.js';
 import { state, byId, can, filters, emit } from '../core/store.js';
-import { html, raw, money, num, arr, sum, today, dateFmt, fuzzy, toCSV, download, uid, monthStart, nowISO } from '../core/utils.js';
+import { html, raw, money, num, arr, sum, today, dateFmt, fuzzy, toCSV, download, uid, monthStart, nowISO, addM } from '../core/utils.js';
 import { icon } from '../core/icons.js';
 import { ADJUSTMENT_TYPES } from '../config.js';
 import { toast, actions, modal, confirmDialog, promptDialog, field, selectField, readForm, invalid, empty, pageHead, card, btn, kpi, table, badge, toggleField, popMenu } from '../core/ui.js';
@@ -41,7 +41,7 @@ function render(params) {
   const floating = list.filter(a => a.status === 'floating');
   const recurring = all.filter(a => a.isRecurring && !/^transfer_in$/.test(a.type));
   const byType = {};
-  counted.forEach(a => { const k = a.customName && !/^transfer/.test(a.type) ? a.customName : (ADJUSTMENT_TYPES[a.type]?.label || a.type); byType[k] = (byType[k] || 0) + Math.abs(E.signed(a)); });
+  counted.forEach(a => { const k = a.customName && !/^transfer/.test(a.type) ? a.customName : (ADJUSTMENT_TYPES[a.type]?.label || a.type); byType[k] = addM(byType[k] || 0, Math.abs(E.signed(a))); });
   const typeKeys = Object.keys(byType).sort((a, b) => byType[b] - byType[a]).slice(0, 8);
   return html`
     ${pageHead({ title: 'Bank adjustments', icon: 'wrench', sub: 'Everything that moves money besides your own cheques',

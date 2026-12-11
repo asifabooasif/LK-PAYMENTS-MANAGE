@@ -10,7 +10,7 @@ import { arr, num, sum, today, shiftDate, diffDays, dateFmt, money, numberToWord
 import * as E from './engine.js';
 
 export const SEV = { critical: { label: 'Critical', rank: 4, tone: 'red' }, high: { label: 'High', rank: 3, tone: 'amber' }, medium: { label: 'Medium', rank: 2, tone: 'blue' }, low: { label: 'Low', rank: 1, tone: 'gray' } };
-export const CATS = { duplicate: 'Duplicates', number: 'Cheque numbers', date: 'Dates', amount: 'Amounts', status: 'Status & entries', hold: 'Holds & hand-over', statement: 'Bank statement', payee: 'Payees', cash: 'Cash-flow' };
+export const CATS = { duplicate: 'Duplicates', number: 'Cheque numbers', date: 'Dates', amount: 'Amounts', status: 'Status & entries', hold: 'Holds & hand-over', statement: 'Bank statement', payee: 'Payees', cash: 'Cash-flow', control: 'Approvals & controls' };
 
 const cfg = () => Object.assign({ duplicateWindowDays: 3, staleFloatingDays: 10, holdLongDays: 45, handedLongDays: 30, chequeValidityDays: 180, outlierFactor: 3 }, state.settings?.guardian || {});
 const live = c => !['cancelled', 'void'].includes(c.status);
@@ -205,6 +205,83 @@ function scan() {
       answers: [{ value: 'valid', label: 'Deposit / transfer planned', icon: 'check', tone: 'green' }, { value: 'go_hold', label: 'Ask payees to hold', desc: 'Open cheques clearing that week.', icon: 'pause' }] });
   });
 
+  /* ═══ v20 — CONTROLS ═══ */
+  const ctl = E.controls(), since = state.settings?.controls?.since || '';
+  const after = (c, f) => since && String(c[f] || '').slice(0, 10) >= since;
+  cheques.filter(issued).forEach(c => {
+    /* 26. Approved with an override */
+    if (c.approvalOverride) add({ rule: 'approval_override', cat: 'control', sev: 'medium', confidence: 100, title: `#${c.chequeNo || '—'} was approved with an override`, detail: `${money(c.amount)} to ${c.payeeName} — by ${c.approvalOverride.by}${c.approvalOverride.reason ? ': “' + c.approvalOverride.reason + '”' : ' (no reason given)'}.`, question: 'Was the override OK?', refs: [cref(c)], sig: sigOf(c.approvalOverride.at), primary: [c.id], amount: num(c.amount), noStd: ['exclude'] });
+    /* 27. Above the two-person limit but only one approver */
+    else if (ctl.approvalLimit > 0 && num(c.amount) >= ctl.approvalLimit && after(c, 'approvedAt')) {
+      const who = new Set(arr(c.approvals).map(a => a.by)); if (!who.size && c.approvedBy) who.add(c.approvedBy);
+      if (who.size < 2) add({ rule: 'single_approver', cat: 'control', sev: 'high', confidence: 98, title: `${money(c.amount)} to ${c.payeeName} has only one approver`, detail: `Two-person approval is required from ${money(ctl.approvalLimit)}. Approved by ${[...who].join(', ') || 'unknown'}.`, question: 'Was a second person consulted?', refs: [cref(c)], sig: sigOf([...who].join(',')), primary: [c.id], amount: num(c.amount), noStd: ['exclude'] });
+    }
+    /* 28. Writer approved their own cheque */
+    if (ctl.blockSelfApproval && c.createdBy && c.approvedBy === c.createdBy && !c.approvalOverride && after(c, 'approvedAt'))
+      add({ rule: 'self_approved', cat: 'control', sev: 'medium', confidence: 100, title: `${c.createdBy.split('@')[0]} wrote and approved #${c.chequeNo || '—'}`, detail: `${money(c.amount)} to ${c.payeeName}. Your setting says the writer can’t approve their own cheque.`, question: 'Is that acceptable this time?', refs: [cref(c)], sig: sigOf(c.approvedBy), primary: [c.id], amount: num(c.amount), noStd: ['exclude'] });
+    /* 29. Signatory missing / not authorised */
+    if (ctl.signatories.length && c.status !== 'settled') {
+      const bad = arr(c.signedBy).filter(n => !ctl.signatories.includes(n));
+      if (bad.length) add({ rule: 'bad_signatory', cat: 'control', sev: 'high', confidence: 100, title: `#${c.chequeNo} signed by someone not authorised`, detail: `${bad.join(', ')} is not in the signatory list.`, question: 'Is this signature valid?', refs: [cref(c)], sig: sigOf(bad), primary: [c.id], amount: num(c.amount) });
+      else if (ctl.requireSignatory && !arr(c.signedBy).length && after(c, 'approvedAt')) add({ rule: 'no_signatory', cat: 'control', sev: 'medium', confidence: 100, title: `#${c.chequeNo || '—'} has no signatory recorded`, detail: `${money(c.amount)} to ${c.payeeName}.`, question: 'Who signed it?', refs: [cref(c)], sig: sigOf(c.signedBy), primary: [c.id], amount: num(c.amount), noStd: ['valid', 'exclude'] });
+    }
+  });
+  /* 30. Payee monthly limit exceeded */
+  arr(state.data.payees).filter(p => num(p.monthlyLimit) > 0).forEach(p => {
+    const byM = groupBy(cheques.filter(c => c.payeeId === p.id && live(c) && c.status !== 'draft'), c => String(c.chequeDate).slice(0, 7));
+    byM.forEach((list, m) => {
+      if (m < shiftDate(t, -92).slice(0, 7)) return;
+      const tot = sum(list, 'amount');
+      if (tot > num(p.monthlyLimit)) add({ rule: 'payee_limit', cat: 'payee', sev: 'high', confidence: 100, title: `${p.name} over monthly limit in ${m}`, detail: `${money(tot)} in ${list.length} cheque(s) — limit ${money(p.monthlyLimit)} (over by ${money(tot - num(p.monthlyLimit))}).`, question: 'Approved to go over?', refs: list.map(cref), sig: sigOf(tot, num(p.monthlyLimit)), primary: list.map(c => c.id), amount: tot });
+    });
+  });
+  /* 31. Entered at unusual hours (last 30 days) */
+  cheques.filter(c => live(c) && c.createdAt && String(c.createdAt).slice(0, 10) >= shiftDate(t, -30)).forEach(c => {
+    const h = new Date(c.createdAt).getHours();
+    if (h < 6 || h >= 22) add({ rule: 'after_hours', cat: 'control', sev: 'low', confidence: 70, title: `Cheque entered at ${String(h).padStart(2, '0')}:${String(new Date(c.createdAt).getMinutes()).padStart(2, '0')}`, detail: `#${c.chequeNo || '—'} ${money(c.amount)} to ${c.payeeName} by ${c.createdBy || 'unknown'} — outside normal hours.`, question: 'Was this you / expected?', refs: [cref(c)], sig: sigOf(c.createdAt), primary: [c.id], amount: num(c.amount), noStd: ['exclude'] });
+  });
+  /* 32. One person changed many issued cheques in a day */
+  const edits = {};
+  cheques.filter(issued).forEach(c => arr(c.amendments).forEach(a => { const d = String(a.at).slice(0, 10); if (d < shiftDate(t, -14)) return; const k = a.by + '|' + d; (edits[k] ||= new Set()).add(c.id); }));
+  Object.entries(edits).forEach(([k, set]) => { if (set.size < 5) return; const [by, d] = k.split('|'); const list = [...set].map(id => byId('cheques', id)).filter(Boolean);
+    add({ rule: 'mass_edit', cat: 'control', sev: 'medium', confidence: 80, title: `${by.split('@')[0]} changed ${set.size} issued cheques on ${dateFmt(d, 'short')}`, detail: 'Amounts, dates or payees of cheques already written were edited in bulk.', question: 'Were these changes expected?', refs: list.map(cref), sig: sigOf(set.size), primary: [], amount: sum(list, 'amount'), noStd: ['exclude'] }); });
+
+  /* 33. Bank charge much higher than usual */
+  groupBy(arr(state.data.bankAdjustments).filter(a => a.type === 'bank_charge'), a => a.bankId).forEach(list => {
+    if (list.length < 5) return;
+    list.sort((a, b) => String(a.date).localeCompare(b.date));
+    const recent = list.filter(a => a.date >= shiftDate(t, -60));
+    recent.forEach(a => {
+      const prior = list.filter(x => x.id !== a.id).map(x => Math.abs(num(x.amount)));
+      const med = median(prior);
+      if (med > 0 && Math.abs(num(a.amount)) > med * 3 && Math.abs(num(a.amount)) - med >= 500) add({ rule: 'charge_spike', cat: 'statement', sev: 'medium', confidence: 75, title: `${E.bankName(a.bankId)} charge of ${money(a.amount)} is unusually high`, detail: `Usual charge is about ${money(med)}. ${a.reason || ''}`, question: 'Should we query the bank?', refs: [{ col: 'bankAdjustments', id: a.id, label: `${dateFmt(a.date)} · ${money(a.amount)}` }], sig: sigOf(num(a.amount)), primary: [], amount: Math.abs(num(a.amount)), noStd: ['exclude'] });
+    });
+  });
+  /* 34. Cheque book running out (by usage rate) */
+  E.banks().forEach(b => {
+    const books = E.booksForBank(b.id); if (!books.length) return;
+    const left = books.reduce((n, bk) => n + E.bookSummary(bk).available, 0);
+    const used60 = cheques.filter(c => c.bankId === b.id && c.chequeNo && issued(c) && String(c.approvedAt || c.chequeDate).slice(0, 10) >= shiftDate(t, -60)).length;
+    if (!used60) return;
+    const perDay = used60 / 60, daysLeft = Math.floor(left / perDay);
+    if (daysLeft <= 21) add({ rule: 'book_reorder', cat: 'number', sev: daysLeft <= 7 ? 'high' : 'medium', confidence: 90, title: `${b.name}: cheque leaves run out in ~${daysLeft} day${daysLeft === 1 ? '' : 's'}`, detail: `${left} leaves left; you use about ${(perDay * 7).toFixed(1)} a week. Order a new cheque book.`, question: 'Has a new book been ordered?', refs: [{ col: 'banks', id: b.id, label: b.name }], sig: sigOf(Math.ceil(left / 5)), primary: [], noStd: ['exclude', 'fix'],
+      answers: [{ value: 'valid', label: 'Yes, ordered', icon: 'check', tone: 'green' }, { value: 'later', label: 'Remind me in 3 days', icon: 'clock' }] });
+  });
+  /* 35. Customer payment overdue */
+  arr(state.data.receivables).filter(r => r.status === 'expected' && r.expectedDate < shiftDate(t, -3)).forEach(r => {
+    add({ rule: 'receivable_late', cat: 'cash', sev: diffDays(r.expectedDate, t) > 14 ? 'high' : 'medium', confidence: 95, title: `${r.customer} is ${diffDays(r.expectedDate, t)} days late with ${money(r.amount)}`, detail: `Expected ${dateFmt(r.expectedDate)} into ${E.bankName(r.bankId)}. Forecasts move it to the next banking day until it arrives.`, question: 'Did the money come?', refs: [{ col: 'receivables', id: r.id, label: `${r.customer} · ${money(r.amount)}` }], sig: sigOf(r.expectedDate, r.amount), primary: [], amount: num(r.amount), noStd: ['exclude', 'valid'],
+      answers: [{ value: 'rcv_received', label: 'Yes — mark received', icon: 'check', tone: 'green' }, { value: 'rcv_cancel', label: 'Not coming — cancel it', icon: 'x', tone: 'danger' }] });
+  });
+
+  /* LEARNING — a rule you answered “It’s correct” 3+ times for the same payee stops asking */
+  const learned = {};
+  arr(state.data.reviews).forEach(r => { if (r.answer === 'valid' && r.pkey) learned[r.rule + '|' + r.pkey] = (learned[r.rule + '|' + r.pkey] || 0) + 1; });
+  out.forEach(f => {
+    const c = f.primary && f.primary[0] ? byId('cheques', f.primary[0]) : null;
+    f.pkey = c ? (c.payeeId || norm(c.payeeName)) : '';
+    if (f.pkey && (learned[f.rule + '|' + f.pkey] || 0) >= 3 && f.sev !== 'critical' && !['dup_payment', 'dup_chequeno', 'stmt_unknown', 'single_approver', 'bad_signatory'].includes(f.rule)) f.learned = true;
+  });
+
   out.forEach(f => { f.sevRank = SEV[f.sev].rank; });
   return out.sort((a, b) => b.sevRank - a.sevRank || (b.amount || 0) - (a.amount || 0));
 }
@@ -218,12 +295,13 @@ export const reviewId = key => key.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 140);
 export function reviewOf(f) { return arr(state.data.reviews).find(r => r.id === reviewId(f.key)) || null; }
 export function isOpen(f) {
   const r = reviewOf(f);
-  if (!r) return true;
+  if (!r) return !f.learned;
   if (r.sig !== f.sig) return true;                         // data changed → ask again
   if (r.answer === 'later' || r.answer === 'fix') return (r.snoozeUntil || '') <= today();
   return false;
 }
 export const openFindings = () => findings().filter(isOpen);
+export const learnedFindings = () => findings().filter(f => f.learned && !reviewOf(f));
 export function answeredReviews() { return arr(state.data.reviews).slice().sort((a, b) => String(b.at).localeCompare(String(a.at))); }
 
 /* Records you chose to exclude from reports */
@@ -246,7 +324,7 @@ export function accuracyScore() {
 }
 export function makeReview(f, answer, note, extra = {}) {
   return Object.assign({
-    id: reviewId(f.key), key: f.key, rule: f.rule, cat: f.cat, sev: f.sev, title: f.title, refs: f.refs, sig: f.sig,
+    id: reviewId(f.key), key: f.key, rule: f.rule, pkey: f.pkey || '', cat: f.cat, sev: f.sev, title: f.title, refs: f.refs, sig: f.sig,
     answer, note: note || '', excludeIds: answer === 'exclude' ? (f.primary && f.primary.length ? f.primary : f.refs.filter(r => r.col === 'cheques').map(r => r.id)) : [],
     snoozeUntil: answer === 'later' ? shiftDate(today(), 3) : answer === 'fix' ? shiftDate(today(), 1) : null,
     at: nowISO(), by: me()

@@ -4,7 +4,7 @@
    ════════════════════════════════════════════════════════════════════ */
 import { page, setParams, go } from '../core/router.js';
 import { state, byId, filters, emit } from '../core/store.js';
-import { html, raw, money, num, arr, sum, today, shiftDate, dateFmt, dateTimeFmt, monthLabel, shiftMonth, monthStart, monthEnd, diffDays, relDays, toCSV, download, groupBy, compact } from '../core/utils.js';
+import { html, raw, money, num, arr, sum, today, shiftDate, dateFmt, dateTimeFmt, monthLabel, shiftMonth, monthStart, monthEnd, diffDays, relDays, toCSV, download, groupBy, compact, addM } from '../core/utils.js';
 import { icon } from '../core/icons.js';
 import { actions, modal, card, btn, kpi, table, statusBadge, badge, empty, pageHead, segmented } from '../core/ui.js';
 import { areaChart, barChart, donut, PALETTE } from '../core/charts.js';
@@ -45,6 +45,10 @@ const HUB = [
   ['rpt-bounced', 'Bounced cheques', 'xCircle', 'Bounces, reasons and re-credit status'],
   ['rpt-books', 'Cheque book usage', 'book', 'Leaves used, spoiled and remaining per book'],
   ['rpt-adjustments', 'Adjustments by category', 'wrench', 'Charges, deposits, transfers per month'],
+  ['rpt-brs', 'Bank reconciliation (BRS)', 'scroll', 'Cash book ↔ bank statement with unpresented cheques and uncredited deposits'],
+  ['rpt-scorecard', 'Monthly scorecard', 'target', 'How well the month was run — bounces, breaches, late approvals, score'],
+  ['planner', 'Planner', 'zap', 'Safe payment dates, what-if moves and suggested transfers'],
+  ['payee-match', 'Supplier statement check', 'list', 'Compare a supplier’s statement with our cheques'],
   ['daily', 'Daily WhatsApp report', 'whatsapp', 'Shareable picture report for the team']
 ];
 page({ id: 'reports', title: 'Reports', icon: 'bars', group: 'Reports', order: 10, keywords: 'analytics export print',
@@ -68,9 +72,9 @@ function renderUpcoming() {
       ${kpi({ label: 'Scheduled', value: byStatus('scheduled'), icon: 'calendar', tone: 'teal' })}
     </div>
     ${f.view === 'sheet' ? card({ pad: false, body: html`<div class="table-wrap"><table class="dt sheet"><thead><tr><th>#</th><th>Date</th><th>Cheque No</th><th>Bank</th><th>Branch</th><th>Payee</th><th>Status</th><th class="num">Amount</th><th class="num">Running</th></tr></thead><tbody>
-      ${list.map((c, i) => { run += num(c.amount); const b = byId('banks', c.bankId); return html`<tr class="${c.chequeDate < t ? 'row-warn' : ''}" data-act="cheque-open" data-id="${c.id}"><td>${i + 1}</td><td>${dateFmt(c.chequeDate)}</td><td class="mono">${c.chequeNo}</td><td><span class="bank-chip" style="--bk:${b?.color || '#999'}">${b?.bankName || b?.name || '—'}</span></td><td>${b?.branch || ''}</td><td><b>${c.payeeName}</b></td><td>${statusBadge(c.status)}</td><td class="num"><b>${money(c.amount)}</b></td><td class="num muted">${money(run)}</td></tr>`; })}
+      ${list.map((c, i) => { run = addM(run, c.amount); const b = byId('banks', c.bankId); return html`<tr class="${c.chequeDate < t ? 'row-warn' : ''}" data-act="cheque-open" data-id="${c.id}"><td>${i + 1}</td><td>${dateFmt(c.chequeDate)}</td><td class="mono">${c.chequeNo}</td><td><span class="bank-chip" style="--bk:${b?.color || '#999'}">${b?.bankName || b?.name || '—'}</span></td><td>${b?.branch || ''}</td><td><b>${c.payeeName}</b></td><td>${statusBadge(c.status)}</td><td class="num"><b>${money(c.amount)}</b></td><td class="num muted">${money(run)}</td></tr>`; })}
       </tbody><tfoot><tr><td colspan="7" class="num">TOTAL</td><td class="num"><b>${money(total)}</b></td><td></td></tr></tfoot></table></div>` })
-    : [...days.entries()].map(([d, cs]) => { const dt = sum(cs, 'amount'); run += dt; const hs = E.holidaysOn(d); return html`
+    : [...days.entries()].map(([d, cs]) => { const dt = sum(cs, "amount"); run = addM(run, dt); const hs = E.holidaysOn(d); return html`
       <section class="day-group"><header><div><b>${dateFmt(d, 'dow')}</b><span>${d === t ? 'Today (incl. overdue)' : relDays(d)}${hs.length ? ' · ' + hs.map(h => h.name).join(', ') : E.isBankClosed(d) ? ' · bank closed' : ''}</span></div><div class="dg-t"><b>${money(dt)}</b><small>running ${money(run)}</small></div></header>
       <div class="ap-list compact">${cs.map(c => html`<div class="ap-row" data-act="cheque-open" data-id="${c.id}"><div class="ap-main"><b>${c.payeeName}</b><small class="mono">#${c.chequeNo || '—'} · ${E.bankName(c.bankId)}${c.chequeDate < t ? ` · dated ${dateFmt(c.chequeDate)}` : ''}</small></div><div>${statusBadge(c.status)}</div><div class="ap-amt"><b>${money(c.amount)}</b></div></div>`)}</div></section>`; })}
     ${!list.length ? card({ body: empty('Nothing due in this window', 'calendar') }) : ''}`;
@@ -115,7 +119,7 @@ function renderCashflow() {
   const body = html`
     ${card({ title: 'Outgoing by period', icon: 'bars', body: barChart({ labels: periods.map(p => p.label), stacked: true, height: 240, series: banks.map((b, i) => ({ name: b.name, color: b.color || PALETTE[i % 8], values: periods.map(p => cell(b.id, p)) })) }) })}
     ${card({ pad: false, body: html`<div class="table-wrap"><table class="dt matrix"><thead><tr><th>Bank</th><th class="num">Book now</th>${periods.map(p => html`<th class="num">${p.label}</th>`)}<th class="num">Total</th></tr></thead><tbody>
-      ${banks.map(b => { const vals = periods.map(p => cell(b.id, p)); let bal = E.balances(b.id).bank; return html`<tr><td><b>${b.name}</b></td><td class="num">${money(E.balances(b.id).book)}</td>${vals.map(v => { bal -= v; return html`<td class="num"><div>${v ? money(v) : '—'}</div><small class="${bal < 0 ? 'txt-red' : 'muted'}">${compact(bal)}</small></td>`; })}<td class="num"><b>${money(sum(vals, x => x))}</b></td></tr>`; })}
+      ${banks.map(b => { const vals = periods.map(p => cell(b.id, p)); let bal = E.balances(b.id).bank; return html`<tr><td><b>${b.name}</b></td><td class="num">${money(E.balances(b.id).book)}</td>${vals.map(v => { bal = addM(bal, -v); return html`<td class="num"><div>${v ? money(v) : '—'}</div><small class="${bal < 0 ? 'txt-red' : 'muted'}">${compact(bal)}</small></td>`; })}<td class="num"><b>${money(sum(vals, x => x))}</b></td></tr>`; })}
       </tbody><tfoot><tr><td>Total</td><td class="num">${money(E.totals().book)}</td>${periods.map(p => html`<td class="num"><b>${money(sum(banks, b => cell(b.id, p)))}</b></td>`)}<td class="num"><b>${money(sum(open, 'amount'))}</b></td></tr></tfoot></table></div>
       <p class="muted small pad">Small figure = projected bank balance after that period. First column includes anything overdue.</p>` })}`;
   return frame({ id: 'cashflow', title: 'Cash-flow projection', icon: 'table', sub: `Open cheques by ${f.by}`, exportAct: 'exp-cashflow',
@@ -186,10 +190,10 @@ function monthlyRows() {
     const ym = String(c.chequeDate).slice(0, 7); if (ym.length !== 7) return;
     const r = m[ym] ||= { ym, count: 0, total: 0, cleared: 0, clearedN: 0, bounced: 0, bouncedN: 0, open: 0, cancelled: 0 };
     if (['cancelled', 'void'].includes(c.status)) { r.cancelled++; return; }
-    r.count++; r.total += num(c.amount);
-    if (c.status === 'cleared') { r.clearedN++; r.cleared += num(c.amount); }
-    else if (c.status === 'bounced') { r.bouncedN++; r.bounced += num(c.amount); }
-    else if (E.OPEN.includes(c.status)) r.open += num(c.amount);
+    r.count++; r.total = addM(r.total, c.amount);
+    if (c.status === 'cleared') { r.clearedN++; r.cleared = addM(r.cleared, c.amount); }
+    else if (c.status === 'bounced') { r.bouncedN++; r.bounced = addM(r.bounced, c.amount); }
+    else if (E.OPEN.includes(c.status)) r.open = addM(r.open, c.amount);
   });
   return Object.values(m).sort((a, b) => b.ym.localeCompare(a.ym));
 }

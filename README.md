@@ -21,7 +21,64 @@ Quick local server:  `python -m http.server 8000`  →  open `http://localhost:8
 
 **After every future update:** change `VERSION` at the top of `sw.js` (for example `ls-v18.0.1`). Users will see "A new version is ready — tap to update".
 
-## 3. New in v19
+## 2b. Firestore security rules (IMPORTANT — v20.1)
+
+v19/v20 save to new collections (`lk_reviews`, `lk_receivables`, `lk_recurring`). Old rules that list
+collections one by one refuse those, even for the owner ("Missing or insufficient permissions").
+That is why "It's correct" in the Review inbox didn't save.
+
+Fix: in the app go to **Admin → Settings → Security → Copy rules**, then Firebase console → Firestore Database → Rules → paste → **Publish**.
+Press **Run check** afterwards: every collection should be green. The same rules are in `firestore.rules`.
+
+What the rules enforce on the server (so nobody can get round the app with the API key):
+- only signed-in, verified emails on the allow-list in `lk/access` can read anything; everything else is closed
+- roles: viewer/accountant read only · editor write · manager also delete · admin/owner also settings and users
+- only admins can change controls, books-lock, intelligence and notification settings; editors may only save print layouts
+- closed months: nobody can add, delete or change amount/date/payee/bank on entries dated on or before the lock date (only the owner can override)
+- two-person approval: a cheque at or above the limit can only become "approved" with two different approvers (the owner can override; the app records it)
+- every write must be stamped with the real signed-in user; the audit trail can never be changed or deleted; the activity log and login history are append-only
+
+If a save is ever refused, the app now undoes the change on screen, tells you which collection is blocked, and shows a red bar linking to the fix.
+
+## 3. New in v20 — planning, controls and smarter alerts
+
+All money maths is done in whole cents (no floating-point drift). An independent
+re-calculation in Python (balances, 90-day forecasts, affordability, safe dates, BRS,
+recurring dates, learned customer delays) matched the app on 396 of 396 checks.
+
+**Cash planning**
+- Cheque form shows *Can this bank afford it?* — lowest balance after clearing, counting every cheque, hold, party cheque, expected receipt and recurring payment; one click picks the earliest safe date.
+- **Planner** (Banks → Planner): safe-date finder for any amount on every bank, what-if (move / hold cheques, before-vs-after chart, Apply), suggested transfers between our banks (record in one click).
+- **Money in** (Banks → Money in): customer payments we expect. The system learns how late each customer usually pays and plans with that. *Received* creates the bank entry (party cheque → floating).
+- **Recurring cheques** (Cheques → Recurring): rent, leases and so on are created as scheduled cheques N days before they're due (Settings → Notifications). They count in forecasts before they're created.
+
+**Controls**
+- Two-person approval above a limit, picking which roles can give the second approval, an option to stop the writer approving their own cheque, and a list of signatories (Settings → Controls). Overrides are recorded.
+- **Close the books**: lock everything dated up to a date. Nobody can add, delete or change amounts, dates or payees there; clearing later is still allowed. The owner can unlock for one session.
+- Payee monthly limit (on the payee form) with a warning in the cheque form.
+
+**Fast work**
+- **Quick approve** (Cheques → Quick approve): one card at a time. Swipe or press → to approve, ← to reject, H to hold.
+- Cheque form: **Say it** (voice: “Pay Nimal Traders one lakh twenty five thousand on the 15th”) and **Read from photo** (needs a Gemini key in Settings → AI). Always check the filled fields.
+- Bulk **Hold** in the cheque list.
+- **Supplier check** (Cheques → Supplier check): paste or upload a supplier's statement. It shows matches, amount differences, lines missing from our books, our cheques missing from theirs, and a reliability score for each payee.
+
+**Intelligence v2** — new checks: approval overrides, a single approver above the limit, self-approval, signatory missing or not authorised, payee over monthly limit, entries made at odd hours, many issued cheques edited in one day, bank charge spikes, cheque book running out (by usage rate), customer payments overdue.
+Learning: when you answer “It's correct” 3+ times for the same payee and rule, it stops asking (not for duplicates, unknown statement cheques or control breaches).
+
+**Reports**: Bank Reconciliation Statement (cash book ↔ bank, unpresented / uncredited, unexplained difference) and the Monthly scorecard.
+
+**Notifications — for us, not payees**
+- Morning briefing once a day (from the hour you choose): balances per bank, what to approve, what clears today and on the next banking day, holds ending, money coming in, suggested transfers, questions to answer. *Send to my WhatsApp* sends it to **our own** number only.
+- Team activity: you're told when another user approves, clears, bounces, holds or edits a cheque.
+- Quiet hours for phone and desktop alerts.
+- Note: alerts arrive while the app is open or installed. Alerts while every device is closed need a small server (Firebase Cloud Functions + Cloud Messaging).
+
+**New Firestore collections**: `lk_receivables`, `lk_recurring` — publish the rules from Settings → Security. Nothing in existing data changes.
+
+**Daily report (v20.1)**: the v17 layout, rebuilt. It shows a **deposit needed** box (how much to deposit into each bank and by when, or a transfer instead), a bank-wise table (now − clearing + coming in = after), cheques clearing grouped by day (including recurring cheques not yet written), money coming in, the 7-day bars, the 30-day outlook, items needing action and bank holidays. The WhatsApp text uses the old ━━━ section style. The deposit figure is the safe one: money customers only promised is not counted unless you switch it on.
+
+## 3b. New in v19
 
 **Built around the cheques you issue.** Five workspaces across the top (bottom tab bar on phones):
 Home · Cheques · Banks · Intelligence · Admin (under your profile picture).

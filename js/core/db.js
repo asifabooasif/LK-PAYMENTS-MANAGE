@@ -17,16 +17,26 @@ export const adapter = () => A;
 export function setAdapter(a) { A = a; state.mode = a.kind; }
 
 /* ── pending-write tracking for the sync pill ── */
-function track(p) {
+export const isPermErr = e => /permission|insufficient/i.test(String(e?.code || '') + ' ' + String(e?.message || ''));
+function track(p, rollback, cols = []) {
   state.pendingWrites++; emit('sync', 'saving');
   return Promise.resolve(p)
     .then(r => { state.pendingWrites--; emit('sync', state.pendingWrites ? 'saving' : 'saved'); return r; })
     .catch(e => {
       state.pendingWrites--; emit('sync', 'error');
       console.error('[write]', e);
-      emit('toast', { msg: 'Save failed: ' + (e.code || e.message), type: 'error' });
+      try { rollback && rollback(); } catch (x) { console.warn('rollback', x); }
+      if (isPermErr(e)) {
+        const names = [...new Set(cols)].filter(Boolean);
+        (state.blockedWrite ||= new Set()); names.forEach(c => state.blockedWrite.add(c));
+        emit('perm-denied', { cols: names, write: true });
+        emit('toast', { msg: `Not saved — Firebase security rules block ${names.length ? names.map(c => CONFIG.colPrefix + c).join(', ') : 'this change'} for ${state.user?.email || 'you'}. Open Settings → Security, copy the rules and publish them in Firebase.`, type: 'error', ms: 12000 });
+      } else emit('toast', { msg: 'Save failed: ' + (e.code || e.message), type: 'error' });
       throw e;
     });
+}
+function undoer(entries) {           // entries: [{col, id, before}]
+  return () => { entries.forEach(({ col, id, before }) => { if (!LIVE_COLLECTIONS.includes(col)) return; before ? localUpsert(col, before) : localRemove(col, id); }); [...new Set(entries.map(x => x.col))].forEach(c => emit('data', c)); };
 }
 
 /* ════════════ LIVE SYNC ════════════ */
@@ -41,6 +51,7 @@ export function startLive() {
       if (meta?.fromCache === false) emit('sync', state.pendingWrites ? 'saving' : 'live');
     }, err => {
       console.warn('[listen]', col, err);
+      if (isPermErr(err)) { (state.blockedRead ||= new Set()).add(col); emit('perm-denied', { cols: [col], write: false }); }
       state.loaded[col] = true;
       emit('data', col);
       emit('sync', 'error');
@@ -94,6 +105,31 @@ function logOps(col, before, after, action, summary) {
 const cap = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
 function pushLog(col, entry) { if (state.logs[col]) state.logs[col].unshift(entry); }
 
+/* ════════════ MONTH CLOSE GUARD ════════════
+   settings.accounting.closedThrough = 'YYYY-MM-DD' locks every cheque / adjustment
+   dated on or before it. Status events (clear, bounce…) dated after it are allowed. */
+const KEY_FIELDS = { cheques: ['amount', 'bankId', 'chequeDate', 'payeeId', 'payeeName', 'chequeNo'], bankAdjustments: ['amount', 'signedAmount', 'bankId', 'date', 'direction', 'type', 'status'] };
+const dateOf = (col, d) => d ? String(col === 'cheques' ? d.chequeDate : d.date || '').slice(0, 10) : '';
+export function closedViolation(col, before, after) {
+  const ct = state.settings?.accounting?.closedThrough;
+  if (!ct || state.closeUnlocked || !KEY_FIELDS[col]) return null;
+  const bD = dateOf(col, before), aD = dateOf(col, after);
+  if (!before && after && aD && aD <= ct) return `Books are closed up to ${ct}. You can't add an entry dated ${aD}.`;
+  if (before && !after && bD && bD <= ct) return `Books are closed up to ${ct}. This entry can't be deleted.`;
+  if (before && after) {
+    if ((bD && bD <= ct) || (aD && aD <= ct)) {
+      const changed = KEY_FIELDS[col].filter(f => JSON.stringify(before[f]) !== JSON.stringify(after[f]));
+      if (changed.length) return `Books are closed up to ${ct}. Can't change ${changed.join(', ')} on an entry in a closed month.`;
+    }
+    if (col === 'cheques') {
+      const ev = ['clearedAt', 'bouncedAt', 'voidAt', 'cancelledAt'].find(f => after[f] && after[f] !== before[f] && String(after[f]).slice(0, 10) <= ct);
+      if (ev) return `Books are closed up to ${ct}. The ${ev.replace('At', '')} date must be after it.`;
+    }
+  }
+  return null;
+}
+function guard(col, before, after) { const v = closedViolation(col, before, after); if (v) { const e = new Error(v); e.code = 'closed-period'; throw e; } }
+
 /* ════════════ WRITES ════════════ */
 /**
  * save(col, doc, { action, summary, silent })
@@ -103,19 +139,22 @@ export function save(col, doc, opts = {}) {
   if (!doc?.id) throw new Error('save() needs doc.id');
   const before = (state.data[col] || []).find(d => d.id === doc.id);
   const action = opts.action || (before ? 'update' : 'create');
+  guard(col, before, doc);
   doc.updatedAt = nowISO(); doc.updatedBy = me();
   const snapshot = clone(doc);
   localUpsert(col, snapshot);
   emit('data', col);
   const ops = [{ col, id: doc.id, data: snapshot }];
   if (!opts.silent) ops.push(...logOps(col, before && clone(before), snapshot, action, opts.summary));
-  return track(ops.length === 1 ? A.put(col, doc.id, snapshot) : A.batch(ops));
+  return track(ops.length === 1 ? A.put(col, doc.id, snapshot) : A.batch(ops), undoer([{ col, id: doc.id, before: before && clone(before) }]), ops.map(o => o.col));
 }
 
 /** saveMany([{col, doc, action?, summary?}], {summary}) — single atomic batch */
 export function saveMany(items, opts = {}) {
   const ops = [];
   const touched = new Set();
+  const undo = items.map(it => ({ col: it.col, id: it.doc.id, before: clone((state.data[it.col] || []).find(d => d.id === it.doc.id) || null) }));
+  items.forEach(it => guard(it.col, (state.data[it.col] || []).find(d => d.id === it.doc.id), it.doc));
   items.forEach(it => {
     const before = (state.data[it.col] || []).find(d => d.id === it.doc.id);
     it.doc.updatedAt = nowISO(); it.doc.updatedBy = me();
@@ -126,15 +165,17 @@ export function saveMany(items, opts = {}) {
   });
   touched.forEach(c => emit('data', c));
   if (!ops.length) return Promise.resolve();
-  return track(A.batch(ops));
+  return track(A.batch(ops), undoer(undo), ops.map(o => o.col));
 }
 
 /** remove(col, id) — moves a copy to trash first (restorable) */
 export function remove(col, id, opts = {}) {
   const item = (state.data[col] || []).find(d => d.id === id);
   if (!item) return Promise.resolve();
+  try { guard(col, item, null); } catch (e) { return Promise.reject(e); }
   localRemove(col, id);
   emit('data', col);
+  const undoRm = undoer([{ col, id, before: clone(item) }]);
   const ops = [{ col, id, del: true }];
   if (opts.trash !== false) {
     const t = makeTrashEntry({ collection: col, recordId: id, label: recordLabel(col, item), item: clone(item) });
@@ -142,16 +183,19 @@ export function remove(col, id, opts = {}) {
     pushLog('trash', t);
   }
   if (!opts.silent) ops.push(...logOps(col, clone(item), null, 'delete', opts.summary));
-  return track(A.batch(ops));
+  return track(A.batch(ops), undoRm, ops.map(o => o.col));
 }
 
 /** raw batch passthrough (imports, restores, purges) */
+const LOGS = new Set(['activityLog', 'auditTrail', 'trash', 'loginHistory']);
 export function rawBatch(ops) {
+  const undo = [];
   ops.forEach(op => {
-    if (LIVE_COLLECTIONS.includes(op.col)) op.del ? localRemove(op.col, op.id) : localUpsert(op.col, clone(op.data));
+    if (!op.del && op.data && !LOGS.has(op.col)) { op.data = clone(op.data); op.data.updatedAt = nowISO(); op.data.updatedBy = me(); }   // rules check the real writer
+    if (LIVE_COLLECTIONS.includes(op.col)) { undo.push({ col: op.col, id: op.id, before: clone((state.data[op.col] || []).find(d => d.id === op.id) || null) }); op.del ? localRemove(op.col, op.id) : localUpsert(op.col, clone(op.data)); }
   });
   [...new Set(ops.map(o => o.col))].forEach(c => emit('data', c));
-  return track(A.batch(ops));
+  return track(A.batch(ops), undoer(undo), ops.map(o => o.col));
 }
 
 export function logActivity(action, collection, recordId, summary, meta) {
@@ -201,6 +245,7 @@ export async function loadSettings() {
   try {
     const s = await A.getPath(CONFIG.settingsPath);
     state.settings = deepMerge(defaultSettings(), s || {});
+    state.settingsMissing = !!s && Object.keys(defaultSettings()).some(k => !(k in s));
     if (!s) A.setPath(CONFIG.settingsPath, state.settings).catch(() => {});
   } catch (e) {
     console.warn('settings', e);
@@ -311,5 +356,33 @@ export async function exportAll() {
   for (const c of Object.keys(LOG_COLLECTIONS)) {
     try { out.collections[c] = await A.all(c); } catch { out.collections[c] = []; }
   }
+  return out;
+}
+
+/* ════════════ ACCESS CHECK (Settings → Security) ════════════
+   Reads 1 doc from every collection and does a create+delete test on the
+   collections the v20 features write to. Nothing else is changed. */
+export async function checkAccess() {
+  const { ALL_COLLECTIONS } = await import('./rules.js');
+  const out = [];
+  for (const col of ALL_COLLECTIONS) {
+    const r = { col, read: null, write: null };
+    try { await A.recent(col, 'updatedAt', 1); r.read = true; } catch (e) { r.read = isPermErr(e) ? false : 'error: ' + (e.code || e.message); }
+    out.push(r);
+  }
+  if (state.perms?.write) {
+    const stamp = { updatedAt: nowISO(), updatedBy: me(), by: me(), at: nowISO() };
+    const tests = {
+      reviews: { id: '__access_check__', key: '__access_check__', rule: 'access_check', answer: 'valid', sig: 'x', refs: [], ...stamp },
+      receivables: { id: '__access_check__', customer: '__access_check__', amount: 0, expectedDate: '2000-01-01', status: 'cancelled', ...stamp },
+      recurring: { id: '__access_check__', payeeName: '__access_check__', amount: 0, dayOfMonth: 1, every: 1, startMonth: '2000-01', endMonth: '2000-01', active: false, ...stamp }
+    };
+    for (const [col, doc] of Object.entries(tests)) {
+      const r = out.find(x => x.col === col);
+      try { await A.put(col, doc.id, doc); r.write = true; try { await A.del(col, doc.id); } catch { r.cleanup = false; } }
+      catch (e) { r.write = isPermErr(e) ? false : 'error: ' + (e.code || e.message); }
+    }
+  }
+  if (out.every(r => r.read !== false && r.write !== false)) { state.blockedRead?.clear(); state.blockedWrite?.clear(); }
   return out;
 }

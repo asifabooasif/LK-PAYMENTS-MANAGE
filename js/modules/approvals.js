@@ -16,7 +16,7 @@ function dueRow(c, kind) {
   const bal = E.balances(c.bankId);
   return html`<div class="ap-row" data-act="cheque-open" data-id="${c.id}">
     <div class="ap-date"><b>${dateFmt(c.chequeDate, 'short')}</b>${tag}</div>
-    <div class="ap-main"><b>${c.payeeName}</b><small><span class="mono">#${c.chequeNo || '—'}</span> · ${E.bankName(c.bankId)}${c.memo ? ' · ' + c.memo : ''}</small></div>
+    <div class="ap-main"><b>${c.payeeName}</b><small><span class="mono">#${c.chequeNo || '—'}</span> · ${E.bankName(c.bankId)}${c.memo ? ' · ' + c.memo : ''}</small>${c.approvalStage === 'awaiting_second' ? badge(`2nd approval needed · 1st by ${(c.approvals || [])[0]?.by || ''}`, 'blue', 'users') : E.needsTwo(c) ? badge('2-person approval', 'blue', 'users') : ''}</div>
     <div class="ap-amt"><b>${money(c.amount)}</b><small class="${bal.book - num(c.amount) < 0 ? 'txt-red' : 'muted'}">book after ${money(bal.book - num(c.amount))}</small></div>
     <div class="ap-acts" data-stop>
       ${kind === 'approve' && can('approve') ? html`${btn('Approve', { act: 'cheque-approve', id: c.id, tone: 'primary', size: 'sm', ic: 'check', attrs: 'data-stop' })}${btn('', { act: 'cheque-reject', id: c.id, size: 'sm', ic: 'x', title: 'Reject', attrs: 'data-stop' })}${btn('', { act: 'cheque-snooze', id: c.id, size: 'sm', ic: 'zzz', tone: 'ghost', title: 'Snooze', attrs: 'data-stop' })}` : ''}
@@ -83,7 +83,7 @@ actions({
   'ap-all': async () => {
     const list = E.needsApproval();
     if (!await confirmDialog({ title: `Approve ${list.length} cheques?`, message: `Total ${money(sum(list, 'amount'))} will be deducted from book balances.`, ok: 'Approve all', icon: 'check' })) return;
-    await E.approveMany(list); toast(`${list.length} cheques approved`, 'success');
+    const r = await E.approveMany(list); toast(`${r.done - r.waiting} approved${r.waiting ? ` · ${r.waiting} need a second approver` : ''}${r.skipped.length ? ` · ${r.skipped.length} skipped (need another person)` : ''}`, 'success', 5000);
   },
   'ap-clear-all': async () => {
     const list = arr(state.data.cheques).filter(c => c.status === 'approved' && E.effectiveDate(c) <= today());

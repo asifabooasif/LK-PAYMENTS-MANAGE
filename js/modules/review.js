@@ -70,6 +70,7 @@ function render(params) {
   const exN = I.excludedIds().size;
   return html`
     ${pageHead({ title: 'Review inbox', icon: 'sparkles', sub: 'Intelligence asks — you decide. Answers control what reports include.', actions: html`${btn('Rescan', { act: 'rv-rescan', ic: 'refresh', tone: 'ghost' })}` })}
+    ${I.learnedFindings().length ? html`<div class="ex-banner">${icon('sparkles', 16)}<span><b>${I.learnedFindings().length}</b> question${I.learnedFindings().length > 1 ? 's were' : ' was'} not asked — you answered “It’s correct” 3+ times for the same payee and rule. Undo any of those answers below to start asking again.</span></div>` : ''}
     <div class="rv-hero">
       <div class="rv-score">${ring(score, { size: 96, stroke: 9, color: score >= 85 ? '#0a9f6b' : score >= 60 ? '#e08a00' : '#e5383b', label: String(score) })}<span>Data accuracy</span></div>
       <div class="rv-stats">
@@ -150,6 +151,8 @@ async function answer(p) {
       await saveMany(cs.map(c => ({ col: 'cheques', doc: Object.assign(cp(c), { payeeId: a.id, payeeName: a.name }), silent: true })));
       await remove('payees', b.id, { summary: `Merged ${b.name} into ${a.name}` }); toast(`Merged ${cs.length} cheques`, 'success'); break;
     }
+    case 'rcv_received': go('receivables'); toast('Press “Received” on the payment', 'info', 4000); break;
+    case 'rcv_cancel': { const r = byId('receivables', x.refs[0].id); if (r) await save('receivables', { ...r, status: 'cancelled' }, { summary: `Cancelled expected ${money(r.amount)} from ${r.customer}` }); await record(x, 'rcv_cancel', note); toast('Cancelled — removed from forecasts', 'success'); break; }
     case 'add_deposit': go('adjustments', { new: 1, bank: x.refs[0].id }); break;
     case 'go_hold': go('upcoming'); toast('Pick cheques clearing that week and use “Hold”', 'info', 5000); break;
     default: await record(x, value, note);

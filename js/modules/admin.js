@@ -190,7 +190,7 @@ actions({
       const cols = j.collections || j.data || {};
       const n = Object.values(cols).reduce((a, l) => a + arr(l).length, 0);
       if (!await confirmDialog({ title: 'Restore backup?', message: `${n} records from ${j.exportedAt ? dateFmt(j.exportedAt) : 'this file'} will be written (same IDs are overwritten).`, ok: 'Restore', tone: 'danger' })) return;
-      const ops = []; Object.entries(cols).forEach(([c, l]) => arr(l).forEach(d => d && d.id && ops.push({ col: c, id: d.id, data: d })));
+      const ops = []; Object.entries(cols).filter(([c]) => !['activityLog', 'auditTrail', 'trash', 'loginHistory', 'users'].includes(c)).forEach(([c, l]) => arr(l).forEach(d => d && d.id && ops.push({ col: c, id: d.id, data: d })));
       await rawBatch(ops); logActivity('restore', 'all', '', `Restored ${ops.length} records from backup`); toast(`Restored ${ops.length} records`, 'success');
     } catch (e) { toast('Restore failed: ' + e.message, 'error'); }
   }; f.click(); },

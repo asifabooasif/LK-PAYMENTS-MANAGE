@@ -10,8 +10,9 @@
    Floating IN   = party cheques deposited, not yet cleared
    Projected     = Book + Floating IN − scheduled/pending cheques
    ════════════════════════════════════════════════════════════════════ */
+import { futureOutflows } from './recurring.js';
 import { state, byId, me, on } from './store.js';
-import { arr, num, sum, today, shiftDate, diffDays, nowISO, isWeekend, lsGet, lsSet, ymd, parseYmd } from './utils.js';
+import { arr, num, sum, r2, addM, money, today, shiftDate, diffDays, nowISO, isWeekend, lsGet, lsSet, ymd, parseYmd } from './utils.js';
 import { CONFIG } from '../config.js';
 import { save, saveMany } from './db.js';
 import { makeCheque, makePayee } from './models.js';
@@ -42,24 +43,24 @@ export function balances(bankId) {
   let adjBank = 0, floatingIn = 0;
   arr(state.data.bankAdjustments).forEach(a => {
     if (String(a.bankId) !== String(bankId)) return;
-    if (a.status === 'floating') floatingIn += Math.abs(signed(a));
-    else if (a.status !== 'bounced') adjBank += signed(a);
+    if (a.status === 'floating') floatingIn = addM(floatingIn, Math.abs(signed(a)));
+    else if (a.status !== 'bounced') adjBank = addM(adjBank, signed(a));
   });
   const opening = num(bank.openingBalance);
-  const bankV = opening - clearedTotal + adjBank - pendingRecredit;
-  const bookV = bankV - approvedTotal;
+  const bankV = addM(opening, -clearedTotal, adjBank, -pendingRecredit);
+  const bookV = addM(bankV, -approvedTotal);
   const r = {
     bank: bankV, book: bookV,
     floating: approvedTotal, floatingOut: approvedTotal, floatingIn,
     opening, clearedTotal, approvedPendingTotal: approvedTotal, adjustmentsTotal: adjBank,
-    pendingRecredit, upcoming, projected: bookV + floatingIn - upcoming
+    pendingRecredit, upcoming, projected: addM(bookV, floatingIn, -upcoming)
   };
   _balCache.set(bankId, r);
   return r;
 }
 export function totals() {
   const t = { bank: 0, book: 0, floatingIn: 0, floatingOut: 0, upcoming: 0, projected: 0, pendingRecredit: 0 };
-  banks().forEach(b => { const x = balances(b.id); Object.keys(t).forEach(k => t[k] += x[k]); });
+  banks().forEach(b => { const x = balances(b.id); Object.keys(t).forEach(k => t[k] = addM(t[k], x[k])); });
   return t;
 }
 
@@ -113,36 +114,108 @@ export const onHold = () => arr(state.data.cheques).filter(isHeld).sort((a, b) =
 export const handedNotPresented = () => arr(state.data.cheques).filter(c => c.status === 'approved' && c.handedOverAt && !isHeld(c));
 export function chequesOnDate(d) { return arr(state.data.cheques).filter(c => c.chequeDate === d && c.status !== 'cancelled'); }
 
-/* ════════════ FORECAST ════════════ */
-/* Day-by-day projected bank balance for one bank or all banks */
-export function forecast(bankId, days = 30) {
+/* ════════════ FORECAST ════════════
+   Day-by-day projected bank balance (exact to the cent).
+   opts.extra    [{bankId, date, amount}]   extra outflows (what-if / affordability)
+   opts.moves    { chequeId: 'YYYY-MM-DD' | 'hold' }   planner moves
+   opts.expected include expected money-in (receivables), default true      */
+export function customerDelay(name) {
+  const n = String(name || '').trim().toLowerCase();
+  const got = arr(state.data.receivables).filter(r => r.status === 'received' && r.receivedDate && String(r.customer).trim().toLowerCase() === n);
+  if (got.length < 2) return 0;
+  const d = got.map(r => Math.max(0, diffDays(r.expectedDate, r.receivedDate)));
+  return Math.round(d.reduce((a, x) => a + x, 0) / d.length);
+}
+export function expectedDate(r) {
+  const useL = state.settings?.planning?.useLearnedDelay !== false;
+  const base = useL ? shiftDate(r.expectedDate, customerDelay(r.customer)) : r.expectedDate;
+  return nextBusinessDay(base);
+}
+export function forecast(bankId, days = 30, opts = {}) {
   const ids = bankId && bankId !== 'all' ? [bankId] : banks().map(b => b.id);
   const t = today();
   let start = 0, minBal = 0;
-  ids.forEach(id => { start += balances(id).bank; minBal += num(byId('banks', id)?.minBalance); });
-  const outBy = {}, inBy = {};
+  ids.forEach(id => { start = addM(start, balances(id).bank); minBal = addM(minBal, byId('banks', id)?.minBalance); });
+  const outBy = {}, inBy = {}, expBy = {};
+  const moves = opts.moves || {};
   arr(state.data.cheques).forEach(c => {
     if (!ids.includes(c.bankId) || !OPEN.includes(c.status)) return;
-    let d = effectiveDate(c); if (d < t) d = t;
-    outBy[d] = (outBy[d] || 0) + num(c.amount);
+    let d = moves[c.id] ? (moves[c.id] === 'hold' ? null : nextBusinessDay(moves[c.id])) : effectiveDate(c);
+    if (!d || d === '9999-12-31') return;
+    if (d < t) d = t;
+    outBy[d] = addM(outBy[d] || 0, c.amount);
   });
+  if (opts.recurring !== false) futureOutflows(t, shiftDate(t, days)).forEach(x => { if (!ids.includes(x.bankId)) return; let d = nextBusinessDay(x.date); if (d < t) d = t; outBy[d] = addM(outBy[d] || 0, x.amount); });
+  arr(opts.extra).forEach(x => { if (!ids.includes(x.bankId)) return; let d = nextBusinessDay(x.date); if (d < t) d = t; outBy[d] = addM(outBy[d] || 0, x.amount); });
   arr(state.data.bankAdjustments).forEach(a => {
     if (!ids.includes(a.bankId) || a.status !== 'floating') return;
     let d = nextBusinessDay(a.date || t); if (d < t) d = nextBusinessDay(shiftDate(t, 1));
-    inBy[d] = (inBy[d] || 0) + Math.abs(signed(a));
+    inBy[d] = addM(inBy[d] || 0, Math.abs(signed(a)));
+  });
+  if (opts.expected !== false) arr(state.data.receivables).forEach(r => {
+    if (r.status !== 'expected' || !ids.includes(r.bankId)) return;
+    let d = expectedDate(r); if (d < t) d = nextBusinessDay(shiftDate(t, 1));
+    expBy[d] = addM(expBy[d] || 0, r.amount);
   });
   const series = [];
   let bal = start;
   for (let i = 0; i <= days; i++) {
     const d = shiftDate(t, i);
-    const out = outBy[d] || 0, inn = inBy[d] || 0;
-    bal += inn - out;
-    series.push({ date: d, out, in: inn, balance: bal, closed: isBankClosed(d) });
+    const out = outBy[d] || 0, inn = inBy[d] || 0, exp = expBy[d] || 0;
+    bal = addM(bal, inn, exp, -out);
+    series.push({ date: d, out, in: addM(inn, exp), expIn: exp, balance: bal, closed: isBankClosed(d) });
   }
   const lowest = series.reduce((m, p) => p.balance < m.balance ? p : m, series[0]);
   const firstShort = series.find(p => p.balance < 0) || null;
   const firstBelowMin = minBal ? series.find(p => p.balance < minBal) || null : null;
   return { start, series, lowest, firstShort, firstBelowMin, minBal };
+}
+
+/* Can this bank pay `amount` on `date` without going below its floor at any later point? */
+export function affordability(bankId, amount, date, opts = {}) {
+  const H = Math.max(45, diffDays(today(), date) + 45);
+  const fc = forecast(bankId, H, { moves: opts.excludeId ? { [opts.excludeId]: 'hold' } : {} });
+  const floor = num(byId('banks', bankId)?.minBalance);
+  const eff = nextBusinessDay(date < today() ? today() : date);
+  const idx = Math.max(0, fc.series.findIndex(p => p.date >= eff));
+  let low = null;
+  for (let i = idx; i < fc.series.length; i++) { const v = addM(fc.series[i].balance, -amount); if (!low || v < low.balance) low = { date: fc.series[i].date, balance: v }; }
+  return { ok: low.balance >= floor, belowZero: low.balance < 0, lowest: low, floor, clearsOn: eff };
+}
+/* Earliest banking day ≥ earliest where paying `amount` keeps the bank ≥ its floor for the rest of the horizon */
+export function bestDate(bankId, amount, earliest, opts = {}) {
+  const H = 90, t = today();
+  const fc = forecast(bankId, H, { moves: opts.excludeId ? { [opts.excludeId]: 'hold' } : {} });
+  const floor = num(byId('banks', bankId)?.minBalance);
+  const S = fc.series, suf = new Array(S.length);
+  for (let i = S.length - 1; i >= 0; i--) suf[i] = i === S.length - 1 ? S[i].balance : Math.min(S[i].balance, suf[i + 1]);
+  const start = earliest && earliest > t ? earliest : t;
+  let lightest = null;
+  for (let i = 0; i < S.length; i++) {
+    const d = S[i].date;
+    if (d < start || S[i].closed) continue;
+    if (!lightest || S[i].out < lightest.out) lightest = { date: d, out: S[i].out };
+    if (addM(suf[i], -amount) >= floor) return { date: d, lightest, safe: true, floor };
+  }
+  return { date: null, lightest, safe: false, floor };
+}
+/* Suggested transfers between your own banks to cover shortfalls */
+export function rebalance(days = 30) {
+  const info = banks().map(b => { const fc = forecast(b.id, days); const floor = num(b.minBalance); return { b, fc, floor, need: Math.max(0, addM(floor, -fc.lowest.balance)), spare: Math.max(0, addM(fc.lowest.balance, -floor)) }; });
+  const out = [];
+  info.filter(x => x.need > 0).sort((a, b) => (a.fc.firstBelowMin || a.fc.firstShort || a.fc.lowest).date.localeCompare((b.fc.firstBelowMin || b.fc.firstShort || b.fc.lowest).date)).forEach(x => {
+    let need = Math.ceil(x.need / 1000) * 1000;
+    const when = (x.fc.firstBelowMin || x.fc.firstShort || x.fc.lowest).date;
+    info.filter(d => d.spare > 0 && d.b.id !== x.b.id).sort((a, b) => b.spare - a.spare).forEach(d => {
+      if (need <= 0) return;
+      const amt = Math.min(need, Math.floor(d.spare / 1000) * 1000);
+      if (amt <= 0) return;
+      out.push({ from: d.b, to: x.b, amount: amt, by: prevBusinessDay(shiftDate(when, -1) < today() ? today() : shiftDate(when, -1)), reason: `${x.b.name} drops to ${money(x.fc.lowest.balance)} on ${when}` });
+      d.spare = addM(d.spare, -amt); need = addM(need, -amt);
+    });
+    if (need > 0) out.push({ from: null, to: x.b, amount: need, by: when, reason: `No spare money in other banks — deposit needed` });
+  });
+  return out;
 }
 
 /* ════════════ BANK STATEMENT (running balance; floating = info only) ════════════ */
@@ -155,7 +228,7 @@ export function statement(bankId, from, to) {
   arr(state.data.bankAdjustments).forEach(a => {
     if (String(a.bankId) !== String(bankId)) return;
     const s = signed(a);
-    if (a.date < from) { if (adjCounts(a)) opening += s; return; }
+    if (a.date < from) { if (adjCounts(a)) opening = addM(opening, s); return; }
     if (a.date > to || a.status === 'bounced') return;
     const info = a.status === 'floating';
     rows.push({ date: a.date, kind: info ? 'floating' : 'adjustment', ref: a.reference || '', desc: a.customName || a.reason || 'Adjustment',
@@ -165,7 +238,7 @@ export function statement(bankId, from, to) {
     if (c.bankId !== bankId) return;
     if (c.status === 'cleared' || (c.status === 'bounced' && c.bankPendingRecredit && !c.bankRecredited && c.clearedAt)) {
       const on = clearedOn(c);
-      if (on < from) { opening -= num(c.amount); return; }
+      if (on < from) { opening = addM(opening, -num(c.amount)); return; }
       if (on > to) return;
       rows.push({ date: on, kind: 'cleared', ref: c.chequeNo, desc: 'Cheque — ' + (c.payeeName || ''), debit: num(c.amount), credit: 0, src: 'cheques', id: c.id, ord: 1, amount: num(c.amount) });
     } else if ((c.status === 'approved' || c.status === 'scheduled' || c.status === 'pending_approval') && c.chequeDate >= from && c.chequeDate <= to) {
@@ -174,7 +247,7 @@ export function statement(bankId, from, to) {
   });
   rows.sort((a, b) => a.date.localeCompare(b.date) || a.ord - b.ord);
   let run = opening;
-  rows.forEach(r => { if (!r.info) run += r.credit - r.debit; r.balance = run; });
+  rows.forEach(r => { if (!r.info) run = addM(run, r.credit, -r.debit); r.balance = run; });
   const debit = sum(rows.filter(r => !r.info), 'debit'), credit = sum(rows.filter(r => !r.info), 'credit');
   return { bank, opening, rows, debit, credit, closing: run };
 }
@@ -221,7 +294,7 @@ export function recomputePayeeStats() {
   arr(state.data.cheques).forEach(c => {
     if (!c.payeeId || ['cancelled', 'void', 'draft'].includes(c.status)) return;
     const s = m.get(c.payeeId) || { total: 0, count: 0, lastDate: null, lastAmount: 0 };
-    s.total += num(c.amount); s.count++;
+    s.total = addM(s.total, c.amount); s.count++;
     if (!s.lastDate || c.chequeDate > s.lastDate) { s.lastDate = c.chequeDate; s.lastAmount = num(c.amount); }
     m.set(c.payeeId, s);
   });
@@ -242,15 +315,39 @@ export function ensurePayee(name, type, bankId) {
 const stampC = c => { c.updatedAt = nowISO(); c.updatedBy = me(); return c; };
 const cp = c => JSON.parse(JSON.stringify(c));
 
-export function approve(c) {
-  c = cp(c);
-  c.status = 'approved'; c.approvedBy = me(); c.approvedAt = nowISO();
+/* ════════════ APPROVAL CONTROLS ════════════
+   Above settings.controls.approvalLimit a cheque needs TWO different approvers
+   (at least one with a role in secondApproverRoles). Owner/admin may override,
+   which is recorded and reported by Intelligence. */
+export const controls = () => Object.assign({ approvalLimit: 0, secondApproverRoles: ['owner', 'admin'], blockSelfApproval: false, signatories: [], requireSignatory: false }, state.settings?.controls || {});
+export const needsTwo = c => { const L = num(controls().approvalLimit); return L > 0 && num(c.amount) >= L; };
+export function approvalCheck(c) {
+  const ctl = controls(), who = me();
+  if (ctl.blockSelfApproval && c.createdBy === who && state.role !== 'owner') return { ok: false, reason: 'You wrote this cheque — another person must approve it.' };
+  if (!needsTwo(c)) return { ok: true, final: true };
+  const prior = arr(c.approvals).filter(a => a.by !== who);
+  if (arr(c.approvals).some(a => a.by === who)) return { ok: false, reason: `You already gave the first approval. Above ${money(ctl.approvalLimit)} a second, different person must approve.` };
+  const roles = [...prior.map(a => a.role), state.role];
+  const final = prior.length >= 1 && roles.some(r => ctl.secondApproverRoles.includes(r));
+  return { ok: true, final, stage: final ? 'second' : 'first' };
+}
+function applyApproval(c, override) {
+  const chk = approvalCheck(c);
+  if (!chk.ok && !override) throw new Error(chk.reason);
+  (c.approvals ||= []).push({ by: me(), at: nowISO(), role: state.role, override: !!override });
+  if (override || chk.final) { c.status = 'approved'; c.approvedBy = me(); c.approvedAt = nowISO(); c.approvalStage = null; if (override) c.approvalOverride = { by: me(), at: nowISO(), reason: typeof override === 'string' ? override : '' }; }
+  else { c.status = 'pending_approval'; c.approvalStage = 'awaiting_second'; }
+  return c;
+}
+export function approve(c, override) {
+  c = applyApproval(cp(c), override);
   unsnooze(c.id);
-  return save('cheques', stampC(c), { action: 'approve', summary: `Approved cheque #${c.chequeNo} · ${c.payeeName}` });
+  return save('cheques', stampC(c), { action: 'approve', summary: c.status === 'approved' ? `Approved cheque #${c.chequeNo} · ${c.payeeName}${override ? ' (override)' : ''}` : `First approval for #${c.chequeNo} — waiting for second approver` });
 }
 export function approveMany(list) {
-  return saveMany(list.map(x => { const c = cp(x); c.status = 'approved'; c.approvedBy = me(); c.approvedAt = nowISO(); unsnooze(c.id);
-    return { col: 'cheques', doc: stampC(c), action: 'approve', summary: `Approved cheque #${c.chequeNo} · ${c.payeeName}` }; }));
+  const items = [], skipped = [];
+  list.forEach(x => { try { const c = applyApproval(cp(x)); unsnooze(c.id); items.push({ col: 'cheques', doc: stampC(c), action: 'approve', summary: c.status === 'approved' ? `Approved cheque #${c.chequeNo} · ${c.payeeName}` : `First approval for #${c.chequeNo}` }); } catch (e) { skipped.push(x); } });
+  return saveMany(items).then(() => ({ done: items.length, skipped, waiting: items.filter(i => i.doc.status !== 'approved').length }));
 }
 export function clearCheque(c, date) {
   c = cp(c);

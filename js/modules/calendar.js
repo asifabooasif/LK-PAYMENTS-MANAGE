@@ -5,7 +5,7 @@
    ════════════════════════════════════════════════════════════════════ */
 import { page, setParams } from '../core/router.js';
 import { state, byId, can, filters, emit } from '../core/store.js';
-import { html, raw, money, num, arr, sum, today, shiftDate, dateFmt, monthLabel, shiftMonth, monthStart, monthEnd, parseYmd, isWeekend, compact } from '../core/utils.js';
+import { html, raw, money, num, arr, sum, today, shiftDate, dateFmt, monthLabel, shiftMonth, monthStart, monthEnd, parseYmd, isWeekend, compact, addM } from '../core/utils.js';
 import { icon } from '../core/icons.js';
 import { HOLIDAY_TYPES } from '../config.js';
 import { toast, actions, modal, confirmDialog, field, selectField, textareaField, toggleField, readForm, invalid, empty, pageHead, card, btn, kpi, badge, tabs, statusBadge } from '../core/ui.js';
@@ -91,7 +91,7 @@ function renderHolidays(f) {
 function renderHeat() {
   const t = today();
   const amt = {};
-  arr(state.data.cheques).forEach(c => { if (!['cancelled', 'void'].includes(c.status)) amt[c.chequeDate] = (amt[c.chequeDate] || 0) + num(c.amount); });
+  arr(state.data.cheques).forEach(c => { if (!['cancelled', 'void'].includes(c.status)) amt[c.chequeDate] = addM(amt[c.chequeDate] || 0, num(c.amount)); });
   return html`${card({ title: 'Cheque load — past 10 weeks & next 16 weeks', icon: 'grid', body: heatmap({ start: shiftDate(t, -70), weeks: 26, valueFor: d => amt[d] || 0, labelFor: (d, v) => `<b>${dateFmt(d, 'dow')}</b><div>${v ? money(v) : 'No cheques'}</div>${E.holidaysOn(d).map(h => `<div>★ ${h.name}</div>`).join('')}` }) })}
   <p class="muted small">Darker days carry more cheque value. Plan big payments away from heavy days and closed bank days.</p>`;
 }

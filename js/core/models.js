@@ -70,6 +70,7 @@ export function makePayee(seed = {}) {
     address: String(seed.address || ''),
     accountNo: String(seed.accountNo || ''),
     defaultBankId: seed.defaultBankId || null,
+    monthlyLimit: num(seed.monthlyLimit),          // (v20) warn above this per month
     lastChequeAmount: num(seed.lastChequeAmount),
     lastChequeDate: seed.lastChequeDate || null,
     totalPaid: num(seed.totalPaid),
@@ -286,6 +287,9 @@ export function defaultSettings() {
     accounting: { basis: 'accrual', fiscalYearStart: '01-01', fiscalYearEnd: '12-31', closedThrough: null },
     defaults: { chequeLeafPad: 6, chequeDays: 30, chequeReminderDays: 7, bounceBankCharge: 500 },
     guardian: { staleFloatingDays: 10, lowLeaves: 5, duplicateWindowDays: 3, forecastDays: 30, enabled: true }, // (v18)
+    controls: { approvalLimit: 0, secondApproverRoles: ['owner', 'admin'], blockSelfApproval: false, signatories: [], requireSignatory: false }, // (v20)
+    notify: { myWhatsapp: '', quietFrom: '21:30', quietTo: '07:00', teamActivity: true, morningBriefing: true, briefingHour: 8 },             // (v20)
+    planning: { useLearnedDelay: true, recurringDaysAhead: 10 },                                                                                // (v20)
     printLayouts: {},                                                                                        // (v18)
     schemaVersion: 17,
     updatedAt: nowISO(),
@@ -300,4 +304,41 @@ export function recordLabel(col, item) {
   if (col === 'chequeBooks') return `Book ${item.bookNo}`;
   if (col === 'bankAdjustments') return `${item.reason || 'Adjustment'} (${item.reference || ''})`;
   return item.name || item.label || item.chequeNo || item.bookNo || item.reason || item.description || 'Record';
+}
+
+/* (v20) Expected money coming in — e.g. customer cheques or transfers you are waiting for */
+export function makeReceivable(seed = {}) {
+  return keepExtra(seed, {
+    id: seed.id || uid(),
+    customer: String(seed.customer || ''),
+    amount: num(seed.amount),
+    expectedDate: seed.expectedDate || today(),
+    bankId: seed.bankId || '',
+    method: seed.method || 'cheque',             // cheque | transfer | cash
+    reference: String(seed.reference || ''),
+    status: seed.status || 'expected',           // expected | received | cancelled
+    receivedDate: seed.receivedDate || null,
+    receivedAmount: seed.receivedAmount ?? null,
+    adjId: seed.adjId || null,
+    notes: String(seed.notes || ''),
+    ...env(seed)
+  });
+}
+/* (v20) Recurring cheque template — drafts created automatically */
+export function makeRecurring(seed = {}) {
+  return keepExtra(seed, {
+    id: seed.id || uid(),
+    payeeId: seed.payeeId || null,
+    payeeName: String(seed.payeeName || ''),
+    bankId: seed.bankId || '',
+    amount: num(seed.amount),
+    dayOfMonth: Math.min(28, Math.max(1, num(seed.dayOfMonth) || 1)),
+    every: num(seed.every) || 1,                  // months
+    startMonth: seed.startMonth || today().slice(0, 7),
+    endMonth: seed.endMonth || '',
+    memo: String(seed.memo || ''),
+    active: seed.active !== false,
+    lastCreatedMonth: seed.lastCreatedMonth || '',
+    ...env(seed)
+  });
 }

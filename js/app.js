@@ -29,6 +29,13 @@ import './modules/admin.js';
 import './modules/settings.js';
 import './modules/review.js';
 import './modules/notify.js';
+import './modules/planner.js';
+import './modules/receivables.js';
+import './modules/recurring.js';
+import './modules/swipe.js';
+import './modules/payee-match.js';
+import './modules/reports2.js';
+import { runRecurring } from './modules/recurring.js';
 import { startNotifier } from './modules/notify.js';
 import { openChequeForm } from './modules/cheques.js';
 import { guardianScan } from './modules/guardian.js';
@@ -135,6 +142,7 @@ function showShell() {
       </div>
       <div class="subnav" id="subnav"></div>
     </header>
+    <div id="permBar"></div>
     ${state.mode === 'demo' ? html`<div class="demo-bar">${icon('info', 14)} Demo — sample data only in this browser · <a href="./">Exit</a> · <a href="#" data-act="demo-reset">Reset</a></div>` : ''}
     <main class="main" id="main"><div class="view" id="view"><div class="skeleton-page"><i></i><i></i><i></i></div></div></main>
     <button class="fab" data-act="new-cheque" title="Write a cheque (N)">${icon('plus', 24)}<span>Write cheque</span></button>
@@ -245,7 +253,18 @@ document.addEventListener('keydown', e => {
 });
 
 /* ════════════ DAILY DUE POPUP (once a day, like v17) ════════════ */
+on('perm-denied', () => {
+  const el = document.getElementById('permBar'); if (!el) return;
+  const cols = [...(state.blockedWrite || []), ...(state.blockedRead || [])];
+  el.innerHTML = cols.length ? `<div class="perm-bar">⚠ Firebase security rules are blocking ${[...new Set(cols)].map(c => 'lk_' + c).join(', ')} — changes there are not saved. <a href="#/settings?tab=security">Fix in Settings → Security</a></div>` : '';
+});
+let popped = false;
 function dailyPopup() {
+  if (popped) return; popped = true;
+  if (state.settings?.notify?.morningBriefing !== false) { import('./modules/notify.js').then(m => { if (!m.maybeBriefing()) legacyPopup(); }); return; }
+  legacyPopup();
+}
+function legacyPopup() {
   const list = needsApproval();
   if (!list.length || !state.perms.approve) return;
   if (lsRaw(CONFIG.keys.popup, '') === today()) return;
@@ -288,7 +307,8 @@ async function onUser(u) {
   const ready = setInterval(() => {
     if (!allLoaded()) return;
     clearInterval(ready);
-    autoTransition(); refreshNav(); guardianScan(); dailyPopup(); startNotifier();
+    if (state.settingsMissing && state.perms?.settings && state.mode !== 'demo') import('./core/db.js').then(d => d.saveSettings({}).catch(() => {}));
+    autoTransition(); refreshNav(); guardianScan(); dailyPopup(); startNotifier(); setTimeout(() => runRecurring({ quiet: true }).catch(() => {}), 2500);
     if (state.mode === 'demo') emit('sync', 'live');
   }, 250);
 }

@@ -5,7 +5,11 @@
 export const uid = () => 'x' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
 export const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
 export const arr = v => Array.isArray(v) ? v : [];
-export const sum = (list, f) => arr(list).reduce((a, o) => a + num(typeof f === 'function' ? f(o) : o[f]), 0);
+/* Money is added in whole cents so totals are exact (no 0.1 + 0.2 drift) */
+export const cents = v => Math.round(num(v) * 100);
+export const r2 = v => Math.round(num(v) * 100) / 100;
+export const sum = (list, f) => arr(list).reduce((a, o) => a + cents(typeof f === 'function' ? f(o) : o[f]), 0) / 100;
+export const addM = (...vs) => vs.reduce((a, v) => a + cents(v), 0) / 100;
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const nowISO = () => new Date().toISOString();
 

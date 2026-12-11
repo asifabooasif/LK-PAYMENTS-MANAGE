@@ -4,7 +4,7 @@
    ════════════════════════════════════════════════════════════════════ */
 import { page } from '../core/router.js';
 import { state, can, filters, emit } from '../core/store.js';
-import { html, money, num, arr, sum, today, shiftDate, dateFmt, monthLabel, shiftMonth, compact, relDays, timeAgo, groupBy } from '../core/utils.js';
+import { html, money, num, arr, sum, today, shiftDate, dateFmt, monthLabel, shiftMonth, compact, relDays, timeAgo, groupBy, addM } from '../core/utils.js';
 import { icon } from '../core/icons.js';
 import { actions, card, btn, statusBadge, badge, empty, segmented } from '../core/ui.js';
 import { areaChart, barChart, PALETTE } from '../core/charts.js';
@@ -20,13 +20,13 @@ function comingUp(days) {
   const keys = [...byDay.keys()].sort();
   let bal = E.totals().bank;
   const incoming = {};
-  arr(state.data.bankAdjustments).filter(a => a.status === 'floating').forEach(a => { let d = E.nextBusinessDay(a.date); if (d < t) d = E.nextBusinessDay(shiftDate(t, 1)); incoming[d] = (incoming[d] || 0) + Math.abs(E.signed(a)); });
+  arr(state.data.bankAdjustments).filter(a => a.status === 'floating').forEach(a => { let d = E.nextBusinessDay(a.date); if (d < t) d = E.nextBusinessDay(shiftDate(t, 1)); incoming[d] = addM(incoming[d] || 0, Math.abs(E.signed(a))); });
   if (!keys.length) return empty(`No cheques clearing in the next ${days} days`, 'calendar');
   return html`<div class="cu">${keys.map(d => {
     const cs = byDay.get(d).sort((a, b) => num(b.amount) - num(a.amount));
     const out = sum(cs, 'amount');
-    Object.keys(incoming).forEach(k => { if (k <= d) { bal += incoming[k]; delete incoming[k]; } });
-    bal -= out;
+    Object.keys(incoming).forEach(k => { if (k <= d) { bal = addM(bal, incoming[k]); delete incoming[k]; } });
+    bal = addM(bal, -out);
     const hs = E.holidaysOn(d);
     return html`<div class="cu-day">
       <div class="cu-date ${d === t ? 'today' : ''}"><b>${+d.slice(8)}</b><span>${d === t ? 'Today' : dateFmt(d, 'dow').split(' ')[0]}</span><small>${dateFmt(d, 'short').split(' ')[1]}</small></div>
@@ -84,7 +84,7 @@ function render() {
       </div>
       <div class="bal-accts">${banks.map((b, i) => { const x = E.balances(b.id); return html`<a class="acct" href="#/banks?id=${b.id}" style="--bk:${b.color || PALETTE[i % 8]}"><i></i><span>${b.name}</span><b>${compact(x.bank)}</b></a>`; })}</div>
       <div class="qa">
-        ${[['new-cheque', '', 'plus', 'Write cheque'], ['go', 'approvals', 'check', 'Approve'], ['go', 'hold', 'pause', 'Holds'], ['go', 'review', 'sparkles', 'Review'], ['go', 'reconcile', 'fileUp', 'Statement'], ['go', 'daily', 'whatsapp', 'Report']]
+        ${[['new-cheque', '', 'plus', 'Write cheque'], ['go', 'approvals', 'check', 'Approve'], ['go', 'planner', 'zap', 'Planner'], ['go', 'receivables', 'moneyIn', 'Money in'], ['go', 'hold', 'pause', 'Holds'], ['go', 'review', 'sparkles', 'Review'], ['nf-briefing', '', 'sun', 'Briefing'], ['go', 'reconcile', 'fileUp', 'Statement']]
           .map(([a, id, ic, l]) => html`<button class="qa-b" data-act="${a}" data-id="${id}"><span>${icon(ic, 20)}</span>${l}</button>`)}
       </div>
     </section>

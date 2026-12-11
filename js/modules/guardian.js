@@ -6,7 +6,7 @@
    ════════════════════════════════════════════════════════════════════ */
 import { page } from '../core/router.js';
 import { state, emit, byId, on } from '../core/store.js';
-import { html, raw, money, num, arr, sum, today, shiftDate, dateFmt, diffDays, groupBy, shiftMonth, esc, lsRaw } from '../core/utils.js';
+import { html, raw, money, num, arr, sum, today, shiftDate, dateFmt, diffDays, groupBy, shiftMonth, esc, lsRaw, addM } from '../core/utils.js';
 import { icon } from '../core/icons.js';
 import { CONFIG } from '../config.js';
 import { actions, card, btn, pageHead, toast, badge, kpi } from '../core/ui.js';
@@ -71,7 +71,7 @@ function computeInsights() {
   const th = E.holidaysOn(shiftDate(t, 1));
   if (th.length) add('blue', 'calendarDays', `Banks closed tomorrow — ${th[0].name}`, 'Finish deposits and urgent clearances today.', 'go', 'calendar', 1.5);
   // 11. Heavy day ahead
-  const byDay = {}; cheques.filter(c => E.OPEN.includes(c.status) && c.chequeDate >= t && c.chequeDate <= shiftDate(t, 30)).forEach(c => { const d = E.effectiveDate(c); byDay[d] = (byDay[d] || 0) + num(c.amount); });
+  const byDay = {}; cheques.filter(c => E.OPEN.includes(c.status) && c.chequeDate >= t && c.chequeDate <= shiftDate(t, 30)).forEach(c => { const d = E.effectiveDate(c); byDay[d] = addM(byDay[d] || 0, num(c.amount)); });
   const vals = Object.values(byDay); const avg = vals.length ? sum(vals, x => x) / vals.length : 0;
   const heavy = Object.entries(byDay).filter(([, v]) => vals.length > 3 && v > avg * 2.5).sort((a, b) => b[1] - a[1])[0];
   if (heavy) add('blue', 'zap', `Heavy clearing day: ${dateFmt(heavy[0], 'dow')}`, `${money(heavy[1])} clears that day — ${(heavy[1] / avg).toFixed(1)}× your average.`, 'cal-day', heavy[0]);
@@ -128,7 +128,7 @@ function aiContext() {
   const banks = E.banks().map(b => { const x = E.balances(b.id); return { name: b.name, bank: Math.round(x.bank), book: Math.round(x.book), floatingOut: Math.round(x.floatingOut), floatingIn: Math.round(x.floatingIn) }; });
   const upcoming = E.upcoming(45).slice(0, 120).map(c => ({ no: c.chequeNo, date: c.chequeDate, payee: c.payeeName, amount: num(c.amount), status: c.status, bank: E.bankName(c.bankId) }));
   const months = {};
-  arr(state.data.cheques).filter(c => !['cancelled', 'void', 'draft'].includes(c.status) && c.chequeDate >= shiftMonth(t.slice(0, 7) + '-01', -11)).forEach(c => { const m = c.chequeDate.slice(0, 7); months[m] = (months[m] || 0) + num(c.amount); });
+  arr(state.data.cheques).filter(c => !['cancelled', 'void', 'draft'].includes(c.status) && c.chequeDate >= shiftMonth(t.slice(0, 7) + '-01', -11)).forEach(c => { const m = c.chequeDate.slice(0, 7); months[m] = addM(months[m] || 0, num(c.amount)); });
   const payees = [...E.recomputePayeeStats().entries()].map(([id, s]) => ({ payee: byId('payees', id)?.name, total: Math.round(s.total), cheques: s.count, last: s.lastDate })).sort((a, b) => b.total - a.total).slice(0, 40);
   const hol = arr(state.data.holidays).filter(h => h.date >= t && h.date <= shiftDate(t, 60)).map(h => `${h.date} ${h.name}`);
   return { today: t, currency: 'LKR', banks, upcoming, monthlyOutflow: months, topPayees: payees, upcomingHolidays: hol, risks: insights().map(i => i.title + ' — ' + i.detail), openReviewQuestions: (window.__LS_INTEL?.openFindings() || []).slice(0, 40).map(f => `${f.sev}: ${f.title} — ${f.detail}`) };

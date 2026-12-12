@@ -57,10 +57,11 @@ page({ id: 'reports', title: 'Reports', icon: 'bars', group: 'Reports', order: 1
 
 /* ════════════ 1. UPCOMING ════════════ */
 function renderUpcoming() {
-  const f = filters('upcoming', { days: '30', bank: 'all', view: 'list' });
-  const list = rf(E.upcoming(f.days === 'all' ? 'all' : +f.days, f.bank));
+  const f = filters('upcoming', { days: '30', bank: 'all', view: 'list', from: today(), to: shiftDate(today(), 7), overdue: true, by: 'cheque' });
+  const list = upcomingList(f);
   const t = today();
-  const days = groupBy(list, c => c.chequeDate < t ? t : c.chequeDate);
+  const custom = f.days === 'custom';
+  const days = groupBy(list, c => custom ? (f.by === 'clearing' ? E.effectiveDate(c) : c.chequeDate) < f.from ? f.from : (f.by === 'clearing' ? E.effectiveDate(c) : c.chequeDate) : (c.chequeDate < t ? t : c.chequeDate));
   let run = 0;
   const total = sum(list, 'amount');
   const byStatus = s => sum(list.filter(c => c.status === s), 'amount');
@@ -75,11 +76,23 @@ function renderUpcoming() {
       ${list.map((c, i) => { run = addM(run, c.amount); const b = byId('banks', c.bankId); return html`<tr class="${c.chequeDate < t ? 'row-warn' : ''}" data-act="cheque-open" data-id="${c.id}"><td>${i + 1}</td><td>${dateFmt(c.chequeDate)}</td><td class="mono">${c.chequeNo}</td><td><span class="bank-chip" style="--bk:${b?.color || '#999'}">${b?.bankName || b?.name || '—'}</span></td><td>${b?.branch || ''}</td><td><b>${c.payeeName}</b></td><td>${statusBadge(c.status)}</td><td class="num"><b>${money(c.amount)}</b></td><td class="num muted">${money(run)}</td></tr>`; })}
       </tbody><tfoot><tr><td colspan="7" class="num">TOTAL</td><td class="num"><b>${money(total)}</b></td><td></td></tr></tfoot></table></div>` })
     : [...days.entries()].map(([d, cs]) => { const dt = sum(cs, "amount"); run = addM(run, dt); const hs = E.holidaysOn(d); return html`
-      <section class="day-group"><header><div><b>${dateFmt(d, 'dow')}</b><span>${d === t ? 'Today (incl. overdue)' : relDays(d)}${hs.length ? ' · ' + hs.map(h => h.name).join(', ') : E.isBankClosed(d) ? ' · bank closed' : ''}</span></div><div class="dg-t"><b>${money(dt)}</b><small>running ${money(run)}</small></div></header>
+      <section class="day-group"><header><div><b>${dateFmt(d, 'dow')}</b><span>${custom ? (d === f.from && f.overdue ? relDays(d) + ' (incl. earlier, not cleared)' : relDays(d)) : d === t ? 'Today (incl. overdue)' : relDays(d)}${hs.length ? ' · ' + hs.map(h => h.name).join(', ') : E.isBankClosed(d) ? ' · bank closed' : ''}</span></div><div class="dg-t"><b>${money(dt)}</b><small>running ${money(run)}</small></div></header>
       <div class="ap-list compact">${cs.map(c => html`<div class="ap-row" data-act="cheque-open" data-id="${c.id}"><div class="ap-main"><b>${c.payeeName}</b><small class="mono">#${c.chequeNo || '—'} · ${E.bankName(c.bankId)}${c.chequeDate < t ? ` · dated ${dateFmt(c.chequeDate)}` : ''}</small></div><div>${statusBadge(c.status)}</div><div class="ap-amt"><b>${money(c.amount)}</b></div></div>`)}</div></section>`; })}
     ${!list.length ? card({ body: empty('Nothing due in this window', 'calendar') }) : ''}`;
-  return frame({ id: 'upcoming', title: 'Upcoming cheques', icon: 'calendar', sub: `${f.days === 'all' ? 'All open cheques' : 'Next ' + f.days + ' days'} · ${f.bank === 'all' ? 'all banks' : E.bankName(f.bank)}`, exportAct: 'exp-upcoming',
-    filters: html`${segmented('d', [{ value: '7', label: '7d' }, { value: '14', label: '14d' }, { value: '30', label: '30d' }, { value: '60', label: '60d' }, { value: '90', label: '90d' }, { value: 'all', label: 'All' }], f.days, 'up-days')}${bankSelect(f.bank, 'up-bank')}${segmented('v', [{ value: 'list', label: 'By day', icon: 'list' }, { value: 'sheet', label: 'Spreadsheet', icon: 'table' }], f.view, 'up-view')}`, body });
+  return frame({ id: 'upcoming', title: 'Upcoming cheques', icon: 'calendar', sub: `${custom ? `${dateFmt(f.from, 'dow')} → ${dateFmt(f.to, 'dow')}${f.overdue ? ' + earlier not cleared' : ''}` : f.days === 'all' ? 'All open cheques' : 'Next ' + f.days + ' days'} · ${f.bank === 'all' ? 'all banks' : E.bankName(f.bank)}`, exportAct: 'exp-upcoming',
+    filters: html`${segmented('d', [{ value: '7', label: '7d' }, { value: '14', label: '14d' }, { value: '30', label: '30d' }, { value: '60', label: '60d' }, { value: '90', label: '90d' }, { value: 'all', label: 'All' }, { value: 'custom', label: 'Custom', icon: 'calendar' }], f.days, 'up-days')}
+      ${custom ? html`<div class="up-custom"><label>From<input type="date" class="sel" value="${f.from}" data-change="up-from"></label><label>To<input type="date" class="sel" value="${f.to}" data-change="up-to"></label>
+        <div class="up-quick">${[['Today', 0, 0], ['Tomorrow', 1, 1], ['This week', 0, 6], ['Next week', 7, 13], ['This month', 0, -1]].map(([l, a, b]) => html`<button type="button" class="chip" data-act="up-quick" data-id="${a}|${b}">${l}</button>`)}</div>
+        <label class="toggle sm"><input type="checkbox" data-change="up-overdue" ${raw(f.overdue ? 'checked' : '')}><span class="tg"></span><span class="tg-l">Include earlier not cleared</span></label>
+        <select class="sel" data-change="up-by"><option value="cheque" ${raw(f.by === 'cheque' ? 'selected' : '')}>By cheque date</option><option value="clearing" ${raw(f.by === 'clearing' ? 'selected' : '')}>By clearing date (holidays & holds)</option></select></div>` : ''}${bankSelect(f.bank, 'up-bank')}${segmented('v', [{ value: 'list', label: 'By day', icon: 'list' }, { value: 'sheet', label: 'Spreadsheet', icon: 'table' }], f.view, 'up-view')}`, body });
+}
+/* Cheques in the Upcoming window. Custom: from..to by cheque date or clearing date, optionally with older open ones. */
+function upcomingList(f) {
+  if (f.days !== 'custom') return rf(E.upcoming(f.days === 'all' ? 'all' : +f.days, f.bank));
+  const from = f.from || today(), to = f.to < from ? from : f.to;
+  const key = c => f.by === 'clearing' ? E.effectiveDate(c) : c.chequeDate;
+  return rf(arr(state.data.cheques).filter(c => E.OPEN.includes(c.status) && (f.bank === 'all' || c.bankId === f.bank) && key(c) !== '9999-12-31' && key(c) <= to && (key(c) >= from || f.overdue))
+    .sort((a, b) => key(a).localeCompare(key(b)) || num(b.amount) - num(a.amount)));
 }
 page({ id: 'upcoming', title: 'Upcoming', icon: 'calendar', group: 'Main', order: 25, render: renderUpcoming, keywords: 'due next week schedule' });
 
@@ -294,7 +307,12 @@ actions({
   'rb-open': id => go('books', { id }),
   'rf-from': (v, el) => setF(el.dataset.k, 'from', v),
   'rf-to': (v, el) => setF(el.dataset.k, 'to', v),
-  'up-days': v => setF('upcoming', 'days', v), 'up-bank': v => setF('upcoming', 'bank', v), 'up-view': v => setF('upcoming', 'view', v),
+  'up-days': v => setF('upcoming', 'days', v),
+  'up-from': v => { const f = filters('upcoming'); f.from = v || today(); if (f.to < f.from) f.to = f.from; emit('rerender'); },
+  'up-to': v => { const f = filters('upcoming'); f.to = v || f.from; if (f.to < f.from) f.from = f.to; emit('rerender'); },
+  'up-overdue': (v, el) => setF('upcoming', 'overdue', el.checked),
+  'up-by': v => setF('upcoming', 'by', v),
+  'up-quick': id => { const [a, b] = id.split('|').map(Number); const f = filters('upcoming'); f.from = shiftDate(today(), a); f.to = b < 0 ? monthEnd(today()) : shiftDate(today(), b); emit('rerender'); }, 'up-bank': v => setF('upcoming', 'bank', v), 'up-view': v => setF('upcoming', 'view', v),
   'fc-bank': v => setF('forecast', 'bank', v), 'fc-days': v => setF('forecast', 'days', +v),
   'cf-by': v => setF('cashflow', 'by', v), 'cf-periods': v => setF('cashflow', 'periods', +v),
   'st-bank': v => setF('statement', 'bank', v), 'st-info': (v, el) => setF('statement', 'showInfo', el.checked),
@@ -306,7 +324,7 @@ actions({
   },
   'rg-bank': v => setF('register', 'bank', v), 'rg-status': v => setF('register', 'status', v),
   'rp-payee': v => setF('rptPayee', 'payee', v),
-  'exp-upcoming': () => { const f = filters('upcoming'); csvC(E.upcoming(f.days === 'all' ? 'all' : +f.days, f.bank), 'upcoming'); },
+  'exp-upcoming': () => { const f = filters('upcoming'); csvC(upcomingList(f), 'upcoming'); },
   'exp-register': () => { const f = filters('register'); csvC(arr(state.data.cheques).filter(c => (f.bank === 'all' || c.bankId === f.bank) && (f.status === 'all' || c.status === f.status) && c.chequeDate >= f.from && c.chequeDate <= f.to), 'register'); },
   'exp-overdue': () => csvC(E.needsApproval(true).filter(c => c.chequeDate < today()).concat(arr(state.data.cheques).filter(c => c.status === 'approved' && E.effectiveDate(c) < today())), 'overdue'),
   'exp-bounced': () => csvC(arr(state.data.cheques).filter(c => c.status === 'bounced'), 'bounced'),

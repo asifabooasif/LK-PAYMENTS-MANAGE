@@ -6,7 +6,7 @@
      offline cache in IndexedDB)
    Bump VERSION whenever you deploy new files.
    ════════════════════════════════════════════════════════════════════ */
-const VERSION = 'ls-v20.2.0';
+const VERSION = 'ls-v20.3.0';
 const SHELL = `${VERSION}-shell`;
 const RUNTIME = `${VERSION}-runtime`;
 const FILES = [

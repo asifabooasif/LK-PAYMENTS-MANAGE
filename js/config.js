@@ -20,7 +20,7 @@ export const CONFIG = {
   usersCol:       "lk_users",
   colPrefix:      "lk_",
   appName:        "Lanka Shoe",
-  appVersion:     "20.2.0",
+  appVersion:     "20.3.0",
   /* localStorage keys — v17 keys are re-used where data must carry over */
   keys: {
     accessCache: "lankashoe_v17_access",

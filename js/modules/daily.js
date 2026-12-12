@@ -18,8 +18,8 @@ import * as E from '../core/engine.js';
 import * as I from '../core/intel.js';
 import { futureOutflows } from '../core/recurring.js';
 
-const SECTIONS = [['showSummary', 'All-banks summary table'], ['showBanks', 'Bank-by-bank details'], ['showOverdue', 'Overdue cheques list'], ['showDue', 'Due cheques list'], ['showIn', 'Money coming in'], ['showWeek', 'Week ahead'], ['showAlerts', 'Needs action'], ['showHolidays', 'Bank holidays']];
-function cfg() { return filters('daily', { range: 'next', date: E.nextBusinessDay(shiftDate(today(), 1)), from: today(), to: shiftDate(today(), 7), bank: 'all', countExpected: false, showSummary: true, showBanks: true, showOverdue: true, showDue: true, showIn: true, showWeek: true, showAlerts: true, showHolidays: true }); }
+const SECTIONS = [['showAllBanks', 'Show banks with nothing to pay'], ['showIn', 'Party cheques coming in'], ['showAlerts', 'Needs action'], ['showHolidays', 'Bank holiday note']];
+function cfg() { return filters('daily', { range: 'next', date: E.nextBusinessDay(shiftDate(today(), 1)), from: today(), to: shiftDate(today(), 7), bank: 'all', countExpected: false, showAllBanks: false, showIn: true, showAlerts: false, showHolidays: true }); }
 
 /* [from, to, title] — from/to are the "due" window. Everything dated before
    today that is still open is OVERDUE; dated today..from-1 is "before". */
@@ -83,117 +83,89 @@ export function reportData(c = cfg()) {
 }
 
 const P = v => money(v, { plain: true });
-const nm = x => html`<b>${x.payeeName || '—'}</b>${x.status === 'pending_approval' ? html`<em class="r-tag amb">not approved</em>` : x.status === 'scheduled' ? html`<em class="r-tag blu">to write</em>` : ''}${E.isHeld(x) ? html`<em class="r-tag gry">hold ended</em>` : ''}`;
+const code = b => String(b.bankName || b.name || '').replace(/[^A-Za-z]/g, '').slice(0, 4).toUpperCase() || 'BANK';
+const dShort = d => new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
 
-function bankBlock(c, d, r) {
-  const line = (l, v, cls = '', n) => html`<div class="r-ln ${cls}"><span>${l}${n !== undefined ? html` <i>(${n})</i>` : ''}</span><b>${v}</b></div>`;
-  const dueByDay = {}; [...r.before, ...r.due].forEach(o => (dueByDay[o.clear] ||= []).push(o));
-  const none = !r.overdue.length && !r.before.length && !r.due.length && !r.pin.length && !r.rec.length;
-  return html`<section class="r-bank" style="--bk:${r.b.color || '#1652f0'}">
-    <header><div><b>${r.b.name}</b><span>${[r.b.bankName && r.b.bankName !== r.b.name ? r.b.bankName : '', r.b.branch, r.b.accountNo ? 'A/C ' + r.b.accountNo : ''].filter(Boolean).join(' · ')}</span></div>
-      ${r.need ? html`<div class="r-pill red">Deposit <b>${money(r.need)}</b><small>before ${r.by === d.t ? 'today’s clearing' : dateFmt(r.by, 'dow')}</small></div>` : html`<div class="r-pill green">Covered ✓<small>spare ${money(r.spare)}</small></div>`}</header>
-    <div class="r-calc">
-      ${line('Balance in bank now', P(r.bank), 'big')}
-      ${r.sO ? line('Less: overdue cheques (dated before today)', '−' + P(r.sO), 'neg', r.overdue.length) : ''}
-      ${r.sB ? line(`Less: cheques clearing before ${dateFmt(d.from, 'short')}`, '−' + P(r.sB), 'neg', r.before.length) : ''}
-      ${line(`Less: cheques due ${d.from === d.to ? 'on ' + dateFmt(d.to, 'short') : dateFmt(d.from, 'short') + ' – ' + dateFmt(d.to, 'short')}`, r.sD ? '−' + P(r.sD) : '0.00', r.sD ? 'neg' : 'mut', r.due.length)}
-      ${r.sR ? line('Less: recurring payments (cheque not written yet)', '−' + P(r.sR), 'neg', r.rec.length) : ''}
-      ${r.sP ? line('Add: party cheques deposited, to be credited', '+' + P(r.sP), 'pos', r.pin.length) : ''}
-      ${r.sE ? line('Add: customer payments promised', '+' + P(r.sE), 'pos', r.ein.length) : ''}
-      ${line(`Balance after ${dateFmt(d.to, 'short')}`, P(r.after), 'tot ' + (r.after < r.floor ? 'negv' : ''))}
-      ${line('Minimum balance to keep', P(r.floor), 'mut')}
-      ${r.need ? line('DEPOSIT NEEDED', money(r.need), 'need') : line('Spare above minimum', money(r.spare), 'ok')}
-      ${r.dipsEarlier ? html`<p class="r-note">The balance dips lowest on ${dateFmt(r.low.date, 'dow')} (${money(r.low.balance)}) before money comes in — so the deposit is larger than “minimum − balance after”.</p>` : ''}
-    </div>
-    ${none ? html`<p class="r-none">No cheques or deposits for this bank in this period ✓</p>` : ''}
-    ${c.showOverdue && r.overdue.length ? html`<div class="r-sub red">Overdue — dated before today, not cleared yet <span>${r.overdue.length} · ${P(r.sO)}</span></div>
-      <table class="r-tbl"><thead><tr><th>Cheque date</th><th>Cheque no.</th><th>Payee</th><th class="r">Days</th><th class="r">Amount</th></tr></thead><tbody>
-      ${r.overdue.map(o => html`<tr><td>${dateFmt(o.x.chequeDate, 'short')}</td><td class="mono">${o.x.chequeNo || '—'}</td><td>${nm(o.x)}</td><td class="r">${diffDays(o.x.chequeDate, d.t)}</td><td class="r"><b>${P(o.x.amount)}</b></td></tr>`)}
-      </tbody><tfoot><tr><td colspan="4">Overdue total</td><td class="r">${P(r.sO)}</td></tr></tfoot></table>` : ''}
-    ${c.showDue && (r.before.length || r.due.length || r.rec.length) ? html`<div class="r-sub">Cheques due ${d.from === d.to ? 'on ' + dateFmt(d.to, 'dow') : 'until ' + dateFmt(d.to, 'dow')} <span>${r.before.length + r.due.length + r.rec.length} · ${P(addM(r.sB, r.sD, r.sR))}</span></div>
-      <table class="r-tbl"><thead><tr><th>Clears on</th><th>Cheque no.</th><th>Payee</th><th>Cheque date</th><th class="r">Amount</th></tr></thead><tbody>
-      ${Object.entries(dueByDay).map(([day, list]) => html`${list.map((o, i) => html`<tr class="${i === 0 ? 'r-first' : ''}"><td>${i === 0 ? html`<b>${dateFmt(day, 'dow')}</b>` : ''}</td><td class="mono">${o.x.chequeNo || '—'}</td><td>${nm(o.x)}</td><td>${o.x.chequeDate !== day ? dateFmt(o.x.chequeDate, 'short') : ''}</td><td class="r"><b>${P(o.x.amount)}</b></td></tr>`)}${list.length > 1 ? html`<tr class="r-day"><td colspan="4">${dateFmt(day, 'short')} total</td><td class="r">${P(sum(list, o => o.x.amount))}</td></tr>` : ''}`)}
-      ${r.rec.map(o => html`<tr><td>${dateFmt(o.d, 'dow')}</td><td class="mono">—</td><td><b>${o.name}</b><em class="r-tag blu">recurring</em>${o.memo ? html`<small> ${o.memo}</small>` : ''}</td><td></td><td class="r"><b>${P(o.amount)}</b></td></tr>`)}
-      </tbody><tfoot><tr><td colspan="4">Due total</td><td class="r">${P(addM(r.sB, r.sD, r.sR))}</td></tr></tfoot></table>` : ''}
-    ${c.showIn && (r.pin.length || r.ein.length) ? html`<div class="r-sub green">Money coming in <span>${P(addM(r.sP, sum(r.ein, 'amount')))}</span></div>
-      <table class="r-tbl"><tbody>${[...r.pin, ...r.ein].map(o => html`<tr class="${o.kind === 'expected' && !c.countExpected ? 'r-dim' : ''}"><td>${dateFmt(o.d, 'short')}</td><td><b>${o.name}</b><small> ${o.kind === 'party' ? `party cheque deposited ${dateFmt(o.depositedOn, 'short')}` : 'promised' + (o.late ? ' — late' : '') + (c.countExpected ? '' : ' — not counted')}${o.ref ? ' · ' + o.ref : ''}</small></td><td class="r pos"><b>+${P(o.amount)}</b></td></tr>`)}</tbody></table>` : ''}
+/* one cheque row (v17 "cheque payment update" style) */
+function chqRow(o, d) {
+  const x = o.x, od = o.kind === 'overdue', today = !od && o.clear === d.t;
+  const tags = [];
+  if (od) tags.push(html`<em class="cp-b od">⚠ OVERDUE: ${dShort(x.chequeDate)}</em>`);
+  else if (today) tags.push(html`<em class="cp-b now">PAY TODAY</em>`);
+  else tags.push(html`<em class="cp-b due">DUE: ${dateFmt(o.clear, 'dow')}</em>`);
+  if (!od && x.chequeDate !== o.clear) tags.push(html`<em class="cp-b gry">dated ${dShort(x.chequeDate)}</em>`);
+  if (x.status === 'pending_approval') tags.push(html`<em class="cp-b amb">NOT APPROVED</em>`);
+  if (x.status === 'scheduled') tags.push(html`<em class="cp-b amb">NOT WRITTEN</em>`);
+  if (E.isHeld(x)) tags.push(html`<em class="cp-b gry">hold ended</em>`);
+  return html`<div class="cp-row ${od ? 'od' : ''}"><div><b>${x.payeeName || '—'}</b><span>Chq ${x.chequeNo || '—'} ${tags}</span></div><strong>${money(x.amount)}</strong></div>`;
+}
+
+function bankCard(c, d, r) {
+  const list = [...r.overdue, ...r.before, ...r.due];
+  const groups = new Map();
+  list.forEach(o => { const k = String(o.x.payeeName || '—').trim().toUpperCase(); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(o); });
+  r.rec.forEach(o => { const k = String(o.name).trim().toUpperCase(); if (!groups.has(k)) groups.set(k, []); groups.get(k).push({ rec: o }); });
+  const req = addM(r.out);
+  return html`<section class="cp-bank">
+    <header><div class="cp-code">${code(r.b)}</div><div class="cp-bn"><b>${r.b.name}</b><span>Bal: ${money(r.bank)} · Req: ${money(req)}${r.inn ? html` · In: <i class="pos">${money(r.inn)}</i>` : ''}${r.floor ? ` · Min: ${money(r.floor)}` : ''}</span></div>
+      ${r.need ? html`<div class="cp-pill red">DEPOSIT ${money(r.need)}${r.by && r.by !== d.t ? html`<small>before ${dateFmt(r.by, 'dow')}</small>` : html`<small>before today’s clearing</small>`}</div>` : html`<div class="cp-pill green">COVERED ✓<small>after: ${money(r.after)}</small></div>`}</header>
+    ${groups.size ? html`<div class="cp-body">${[...groups.entries()].map(([name, items]) => html`
+      <div class="cp-payee"><span><i></i>${name}</span><b>${money(sum(items, o => o.rec ? o.rec.amount : o.x.amount))}</b></div>
+      ${items.map(o => o.rec ? html`<div class="cp-row"><div><b>${o.rec.name}</b><span>Recurring <em class="cp-b due">DUE: ${dateFmt(o.rec.d, 'dow')}</em><em class="cp-b amb">CHEQUE NOT WRITTEN</em></span></div><strong>${money(o.rec.amount)}</strong></div>` : chqRow(o, d))}`)}
+      ${c.showIn && r.pin.length ? html`<div class="cp-payee in"><span><i></i>COMING IN</span><b>+${money(r.sP)}</b></div>${r.pin.map(o => html`<div class="cp-row in"><div><b>${o.name}</b><span>Party cheque deposited ${dShort(o.depositedOn)} · credits ${dateFmt(o.d, 'dow')}${o.ref ? ' · ' + o.ref : ''}</span></div><strong>+${money(o.amount)}</strong></div>`)}` : ''}
+    </div>` : html`<div class="cp-empty">${r.need ? 'No cheques to pay — the balance is below the minimum' : 'No cheques to pay ✓'}</div>`}
   </section>`;
 }
 
 function reportCard(c, d) {
   const biz = state.settings?.business?.name || 'Lanka Shoe', T = d.T;
-  const H = (t, r = '') => html`<div class="r-h"><b>${t}</b>${r ? html`<span>${r}</span>` : ''}</div>`;
-  return html`<div class="r-sheet" id="waCard">
-    <div class="r-top"><div><h1>${biz}</h1><p>Daily cheque report</p></div><div class="r-date"><small>${d.title}</small><b>${d.label}</b><span>Prepared ${dateFmt(d.t, 'short')} · ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span></div></div>
-
-    <div class="r-kpis">
-      <div><small>Total in banks</small><b>${money(T.bank)}</b><span>book ${money(T.book)}</span></div>
-      <div><small>Cheques to pay</small><b class="neg">${money(addM(T.sO, T.sB, T.sD, T.sR))}</b><span>${T.nO ? `${T.nO} overdue · ` : ''}${T.nD} due</span></div>
-      <div><small>Coming in</small><b class="pos">${money(T.inn)}</b><span>party cheques${c.countExpected ? ' + promised' : ''}</span></div>
-      <div class="${T.need ? 'kneed' : 'kok'}"><small>${T.need ? 'Deposit needed' : 'Deposit needed'}</small><b>${T.need ? money(T.need) : 'None ✓'}</b><span>${T.need ? d.rows.filter(r => r.need).map(r => r.b.name).join(', ') : 'all banks covered'}</span></div>
+  const nAll = sum(d.rows, r => r.overdue.length + r.before.length + r.due.length + r.rec.length);
+  const upAmt = addM(T.sB, T.sD, T.sR), upN = sum(d.rows, r => r.before.length + r.due.length + r.rec.length);
+  const shown = d.rows.filter(r => c.showAllBanks || r.need || r.overdue.length || r.before.length || r.due.length || r.rec.length);
+  return html`<div class="cp-sheet" id="waCard">
+    <div class="cp-head"><div><h1>CHEQUE PAYMENT UPDATE</h1><p>Target: ${dateFmt(d.to, 'long')}${T.nO ? ' • Includes backlog' : ''}</p><span>${biz} · ${state.mode === 'demo' ? 'Demo data' : 'Live Data'} · ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span></div>
+      <div class="cp-total"><small>TOTAL TO ARRANGE</small><b>${money(addM(T.sO, upAmt))}</b><span>${nAll} Total Cheque${nAll === 1 ? '' : 's'}</span></div></div>
+    <div class="cp-kpis">
+      <div class="red"><small>OVERDUE BACKLOG</small><b>${money(T.sO)}</b><span>${T.nO} cheque${T.nO === 1 ? '' : 's'} past date</span></div>
+      <div class="blue"><small>UP TO ${dShort(d.to).toUpperCase()} ${d.to.slice(0, 4)}</small><b>${money(upAmt)}</b><span>${upN} upcoming cheque${upN === 1 ? '' : 's'}</span></div>
+      <div class="${T.need ? 'orange' : 'green'}"><small>DEPOSIT NEEDED</small><b>${T.need ? money(T.need) : 'None ✓'}</b><span>${T.need ? 'To cover all pending' : 'All banks covered'}</span></div>
     </div>
-
-    ${c.showHolidays && d.closedIn.length ? html`<div class="r-hol">🌕 <b>Banks closed:</b> ${d.closedIn.map(h => html`<span>${dateFmt(h.date, 'dow')} — ${h.name}</span>`)} <small>cheques move to the next banking day (already counted)</small></div>` : ''}
-
-    ${c.showSummary ? html`${H('All banks — summary', `until ${dateFmt(d.to, 'dow')}`)}
-      <table class="r-tbl r-sum"><thead><tr><th>Bank</th><th class="r">In bank now</th><th class="r">Overdue</th><th class="r">Due</th><th class="r">Coming in</th><th class="r">Balance after</th><th class="r">Deposit</th></tr></thead><tbody>
-      ${d.rows.map(r => html`<tr><td class="nw"><span class="r-dot" style="background:${r.b.color || '#1652f0'}"></span><b>${r.b.name}</b></td><td class="r">${P(r.bank)}</td><td class="r ${r.sO ? 'neg' : 'mut'}">${r.sO ? P(r.sO) : '—'}</td><td class="r ${addM(r.sB, r.sD, r.sR) ? 'neg' : 'mut'}">${addM(r.sB, r.sD, r.sR) ? P(addM(r.sB, r.sD, r.sR)) : '—'}</td><td class="r ${r.inn ? 'pos' : 'mut'}">${r.inn ? P(r.inn) : '—'}</td><td class="r"><b class="${r.after < r.floor ? 'neg' : ''}">${P(r.after)}</b></td><td class="r">${r.need ? html`<b class="neg">${P(r.need)}</b>` : html`<span class="pos">✓</span>`}</td></tr>`)}
-      </tbody><tfoot><tr><td>TOTAL</td><td class="r">${P(T.bank)}</td><td class="r">${T.sO ? P(T.sO) : '—'}</td><td class="r">${P(addM(T.sB, T.sD, T.sR))}</td><td class="r">${P(T.inn)}</td><td class="r">${P(T.after)}</td><td class="r ${T.need ? 'neg' : ''}">${T.need ? P(T.need) : '✓'}</td></tr></tfoot></table>
-      ${T.need && d.moves.length ? html`<p class="r-alt">Instead of depositing you can transfer: ${d.moves.map(m => html`<b>${money(m.amount)}</b> ${m.from.name} → ${m.to.name} by ${m.by <= d.t ? 'today' : dateFmt(m.by, 'short')}`).reduce((a, x, i) => i ? html`${a}; ${x}` : x, '')}</p>` : ''}` : ''}
-
-    ${c.showBanks ? d.rows.map(r => bankBlock(c, d, r)) : ''}
-
-    ${c.showWeek ? html`${H('Week ahead — after this report', `from ${dateFmt(d.wk0, 'short')}`)}
-      <div class="r-week">${d.week.map(w => html`<div class="${w.closed ? 'closed' : ''} ${w.v ? 'has' : ''}"><small>${dateFmt(w.d, 'dow').split(' ')[0]}</small><b>${w.d.slice(8)}/${w.d.slice(5, 7)}</b><strong>${w.v ? P(w.v) : w.closed ? (w.hol ? 'Holiday' : 'Closed') : '—'}</strong><span>${w.n ? w.n + ' chq' : ''}</span></div>`)}</div>` : ''}
-
-    ${c.showAlerts && (d.approvals.length || d.holdsEnding.length || d.bounced.length || d.lateIn.length || d.questions.length) ? html`${H('Needs action')}
-      <ul class="r-act">
-        ${d.approvals.length ? html`<li class="amb"><b>${d.approvals.length}</b> cheque${d.approvals.length > 1 ? 's' : ''} waiting for approval — ${money(sum(d.approvals, 'amount'))}</li>` : ''}
-        ${d.holdsEnding.map(x => html`<li class="amb">Hold on #${x.chequeNo} ${x.payeeName} (${money(x.amount)}) ${E.holdUntil(x) < d.t ? 'ended' : 'ends'} ${dateFmt(E.holdUntil(x), 'short')} — decide: bank it or extend</li>`)}
-        ${d.bounced.map(x => html`<li class="red">#${x.chequeNo} bounced — ${money(x.amount)} not yet re-credited by the bank</li>`)}
-        ${d.lateIn.map(r => html`<li class="amb">${r.customer} is late with ${money(r.amount)} (due ${dateFmt(r.expectedDate, 'short')})</li>`)}
-        ${d.questions.slice(0, 4).map(f => html`<li class="red">${f.title}</li>`)}
-      </ul>` : ''}
-
-    ${c.showHolidays && d.hol.length ? html`<p class="r-hols">Bank holidays (next 2 weeks): ${d.hol.slice(0, 5).map(h => html`<span><b>${dateFmt(h.date, 'short')}</b> ${h.name}</span>`)}</p>` : ''}
-    <div class="r-foot"><span>${d.excluded ? `${d.excluded} record(s) left out after review · ` : ''}${state.user?.name || state.user?.email || ''}</span><span>${biz} · Cheque Manager</span></div>
+    ${c.showHolidays && d.closedIn.length ? html`<div class="cp-note blue">🌕 Banks closed: ${d.closedIn.map(h => `${dateFmt(h.date, 'dow')} (${h.name})`).join(', ')} — cheques move to the next banking day.</div>` : ''}
+    ${T.need && d.moves.length ? html`<div class="cp-note">💡 Or transfer: ${d.moves.map(m => `${money(m.amount)} ${m.from.name} → ${m.to.name}`).join('; ')}</div>` : ''}
+    ${shown.map(r => bankCard(c, d, r))}
+    ${!shown.length ? html`<div class="cp-bank"><div class="cp-empty">No cheques to pay up to ${dateFmt(d.to, 'dow')} ✓</div></div>` : ''}
+    ${c.showAlerts && (d.approvals.length || d.holdsEnding.length || d.bounced.length || d.lateIn.length) ? html`<div class="cp-alerts"><b>NEEDS ACTION</b>
+      ${d.approvals.length ? html`<div>⚠ ${d.approvals.length} cheque${d.approvals.length > 1 ? 's' : ''} waiting for approval — ${money(sum(d.approvals, 'amount'))}</div>` : ''}
+      ${d.holdsEnding.map(x => html`<div>⏸ Hold on #${x.chequeNo} ${x.payeeName} ${E.holdUntil(x) < d.t ? 'ended' : 'ends'} ${dShort(E.holdUntil(x))}</div>`)}
+      ${d.bounced.map(x => html`<div>🔴 #${x.chequeNo} bounced — ${money(x.amount)} not re-credited</div>`)}
+      ${d.lateIn.map(r => html`<div>🟠 ${r.customer} late with ${money(r.amount)}</div>`)}</div>` : ''}
   </div>`;
 }
 
-/* WhatsApp text — v17 ━━━ style, bank by bank */
+/* WhatsApp text — same structure as the image */
 export function caption(c, d) {
   const biz = state.settings?.business?.name || 'Lanka Shoe', T = d.T, L = [];
-  L.push(`🏦 *${biz.toUpperCase()} — DAILY CHEQUE REPORT*`, `📅 ${d.label}`, '');
-  L.push('━━━ SUMMARY ━━━', `In banks: *${money(T.bank)}*`, `Cheques to pay: *${money(addM(T.sO, T.sB, T.sD, T.sR))}*${T.nO ? ` (${T.nO} overdue)` : ''}`);
-  if (T.inn) L.push(`Coming in: ${money(T.inn)}`);
-  L.push(T.need ? `🚨 *DEPOSIT NEEDED: ${money(T.need)}*` : '✅ *No deposit needed* — all banks covered', '');
-  if (d.closedIn.length && c.showHolidays) L.push(...d.closedIn.map(h => `🌕 ${dateFmt(h.date, 'dow')} — ${h.name} (banks closed)`), '');
-  d.rows.forEach(r => {
-    L.push(`━━━ ${r.b.name.toUpperCase()} ━━━`);
-    L.push(`Balance now: ${money(r.bank)}`);
-    if (r.sO) L.push(`− Overdue (${r.overdue.length}): ${money(r.sO)}`);
-    if (r.sB) L.push(`− Before ${dateFmt(d.from, 'short')} (${r.before.length}): ${money(r.sB)}`);
-    L.push(`− Due (${r.due.length}): ${money(r.sD)}`);
-    if (r.sR) L.push(`− Recurring (${r.rec.length}): ${money(r.sR)}`);
-    if (r.sP) L.push(`+ Party cheques (${r.pin.length}): ${money(r.sP)}`);
-    if (r.sE) L.push(`+ Promised (${r.ein.length}): ${money(r.sE)}`);
-    L.push(`= After ${dateFmt(d.to, 'short')}: *${money(r.after)}*`);
-    L.push(r.need ? `🔴 *DEPOSIT ${money(r.need)}* before ${r.by === d.t ? 'today’s clearing' : dateFmt(r.by, 'dow')}` : `🟢 Covered (spare ${money(r.spare)})`);
-    if (c.showOverdue && r.overdue.length) { L.push('_Overdue:_'); r.overdue.forEach(o => L.push(`• ${dateFmt(o.x.chequeDate, 'short')} #${o.x.chequeNo || '—'} ${o.x.payeeName} — ${money(o.x.amount)}`)); }
-    if (c.showDue && (r.before.length || r.due.length || r.rec.length)) { L.push('_Due:_'); [...r.before, ...r.due].forEach(o => L.push(`• ${dateFmt(o.clear, 'short')} #${o.x.chequeNo || '—'} ${o.x.payeeName} — ${money(o.x.amount)}${o.x.status === 'pending_approval' ? ' ⚠ not approved' : ''}`)); r.rec.forEach(o => L.push(`• ${dateFmt(o.d, 'short')} ${o.name} — ${money(o.amount)} (recurring)`)); }
-    if (c.showIn && r.pin.length) { L.push('_Coming in:_'); r.pin.forEach(o => L.push(`• ${o.name} +${money(o.amount)}`)); }
+  const upAmt = addM(T.sB, T.sD, T.sR);
+  L.push(`🏦 *CHEQUE PAYMENT UPDATE*`, `${biz} · Target: ${dateFmt(d.to, 'dow')}${T.nO ? ' (includes backlog)' : ''}`, '');
+  L.push(`💰 *TOTAL TO ARRANGE: ${money(addM(T.sO, upAmt))}*`);
+  if (T.sO) L.push(`🔴 Overdue backlog: ${money(T.sO)} (${T.nO})`);
+  L.push(`🔵 Up to ${dShort(d.to)}: ${money(upAmt)}`);
+  L.push(T.need ? `🟠 *DEPOSIT NEEDED: ${money(T.need)}*` : '🟢 No deposit needed', '');
+  d.rows.filter(r => c.showAllBanks || r.need || r.overdue.length || r.before.length || r.due.length || r.rec.length).forEach(r => {
+    L.push(`━━━ *${r.b.name.toUpperCase()}* ━━━`, `Bal: ${money(r.bank)} · Req: ${money(r.out)}${r.inn ? ` · In: ${money(r.inn)}` : ''}`);
+    L.push(r.need ? `👉 *DEPOSIT ${money(r.need)}*${r.by && r.by !== d.t ? ' before ' + dateFmt(r.by, 'dow') : ''}` : '✅ Covered');
+    const groups = new Map();
+    [...r.overdue, ...r.before, ...r.due].forEach(o => { const k = String(o.x.payeeName || '—').trim().toUpperCase(); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(o); });
+    groups.forEach((items, name) => {
+      L.push(`▪️ ${name} — ${money(sum(items, o => o.x.amount))}`);
+      items.forEach(o => L.push(`   Chq ${o.x.chequeNo || '—'} · ${money(o.x.amount)} · ${o.kind === 'overdue' ? '⚠ overdue ' + dShort(o.x.chequeDate) : o.clear === d.t ? 'PAY TODAY' : 'due ' + dShort(o.clear)}${o.x.status === 'pending_approval' ? ' (not approved)' : ''}`));
+    });
+    r.rec.forEach(o => L.push(`▪️ ${o.name} — ${money(o.amount)} (recurring, due ${dShort(o.d)})`));
+    if (c.showIn && r.pin.length) r.pin.forEach(o => L.push(`➕ ${o.name} +${money(o.amount)} (credits ${dShort(o.d)})`));
     L.push('');
   });
-  if (T.need && d.moves.length) L.push('Or transfer: ' + d.moves.map(m => `${money(m.amount)} ${m.from.name} → ${m.to.name}`).join('; '), '');
-  if (c.showAlerts) {
-    const A = [];
-    if (d.approvals.length) A.push(`⚠ ${d.approvals.length} waiting for approval (${money(sum(d.approvals, 'amount'))})`);
-    d.holdsEnding.forEach(x => A.push(`⏸ Hold #${x.chequeNo} ${x.payeeName} ${E.holdUntil(x) < d.t ? 'ended' : 'ends'} ${dateFmt(E.holdUntil(x), 'short')}`));
-    d.bounced.forEach(x => A.push(`🔴 #${x.chequeNo} bounced — ${money(x.amount)} not re-credited`));
-    d.lateIn.forEach(r => A.push(`🟠 ${r.customer} late with ${money(r.amount)}`));
-    if (A.length) L.push('━━━ NEEDS ACTION ━━━', ...A, '');
-  }
-  L.push(`— ${biz} • ${new Date().toLocaleString('en-GB', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })}`);
+  if (T.need && d.moves.length) L.push('💡 Or transfer: ' + d.moves.map(m => `${money(m.amount)} ${m.from.name} → ${m.to.name}`).join('; '), '');
+  L.push(`— ${new Date().toLocaleString('en-GB', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })}`);
   return L.join('\n');
 }
 
